@@ -1,5 +1,6 @@
 (function () {
   'use strict';
+  var BUILD = 'v5';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -71,6 +72,7 @@
       lastValue = r.value;
       justEvaluated = true;
       render();
+      addHistory(pretty(expr), lastShown);
       return;
     }
     if (k === 'PAREN') { insertParen(); return; }
@@ -369,6 +371,7 @@
       expr = r.expression.replace(/\s+/g, '');
       justEvaluated = true;
       render();
+      addHistory(pretty(expr), r.display);
       bar('heard', '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
     } else {
       bar('error', '\u0633\u0645\u0639\u062A: ' + text);
@@ -454,6 +457,7 @@
     heardText = heardEl.value.trim();
     closeSheet();
     render();
+    if (e.ok) addHistory(pretty(expr), core.formatNumber(e.value));
     bar('heard', '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
   });
 
@@ -613,8 +617,106 @@
     sync();
   })();
 
+
+  /* ---------------------------------------------------------------- history
+     Every finished calculation is kept on the device. AC never touches it. */
+  var HIST_KEY = 'calc.history';
+  var HIST_MAX = 100;
+  var histSheet = document.getElementById('histSheet');
+  var histList = document.getElementById('histList');
+
+  function loadHistory() {
+    try {
+      var raw = localStorage.getItem(HIST_KEY);
+      var list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+
+  function saveHistory(list) {
+    try { localStorage.setItem(HIST_KEY, JSON.stringify(list.slice(0, HIST_MAX))); } catch (e) {}
+  }
+
+  function addHistory(exprText, resultText) {
+    if (!exprText || !resultText) return;
+    var list = loadHistory();
+    var top = list[0];
+    if (top && top.e === exprText && top.r === resultText && (Date.now() - top.t) < 4000) return;
+    list.unshift({ e: exprText, r: resultText, t: Date.now() });
+    saveHistory(list);
+  }
+
+  function two(n) { return n < 10 ? '0' + n : String(n); }
+
+  function fmtWhen(ts) {
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return '';
+    var now = new Date();
+    var h = d.getHours(), m = d.getMinutes();
+    var h12 = h % 12; if (h12 === 0) h12 = 12;
+    var time = h12 + ':' + two(m) + ' ' + (h < 12 ? '\u0635' : '\u0645');
+    if (d.toDateString() === now.toDateString()) return '\u0627\u0644\u064A\u0648\u0645 ' + time;
+    var y = new Date(now.getTime() - 86400000);
+    if (d.toDateString() === y.toDateString()) return '\u0623\u0645\u0633 ' + time;
+    return d.getDate() + '/' + (d.getMonth() + 1) + ' \u00B7 ' + time;
+  }
+
+  function renderHistory() {
+    var list = loadHistory();
+    histList.innerHTML = '';
+    if (!list.length) {
+      var empty = document.createElement('div');
+      empty.className = 'hist-empty';
+      empty.textContent = '\u0645\u0641\u064A\u0634 \u062D\u0633\u0627\u0628\u0627\u062A \u0645\u062D\u0641\u0648\u0638\u0629 \u0644\u0633\u0647';
+      histList.appendChild(empty);
+      return;
+    }
+    list.forEach(function (item) {
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'hist-row';
+      var e = document.createElement('span');
+      e.className = 'hist-expr';
+      e.textContent = item.e;
+      var r = document.createElement('span');
+      r.className = 'hist-res';
+      r.textContent = '= ' + item.r;
+      var w = document.createElement('span');
+      w.className = 'hist-time';
+      w.textContent = fmtWhen(item.t);
+      row.appendChild(e);
+      row.appendChild(r);
+      row.appendChild(w);
+      row.addEventListener('click', function () {
+        expr = String(item.e || '').replace(/\s+/g, '');
+        justEvaluated = false;
+        var ev = core.evaluateExpression(expr);
+        lastValue = ev.ok ? ev.value : lastValue;
+        histSheet.hidden = true;
+        render();
+      });
+      histList.appendChild(row);
+    });
+  }
+
+  document.getElementById('btnHistory').addEventListener('click', function () {
+    renderHistory();
+    histSheet.hidden = false;
+  });
+  document.getElementById('histClose').addEventListener('click', function () { histSheet.hidden = true; });
+  histSheet.addEventListener('click', function (e) { if (e.target === histSheet) histSheet.hidden = true; });
+  document.getElementById('histClear').addEventListener('click', function () {
+    if (!loadHistory().length) return;
+    if (window.confirm('\u062A\u0645\u0633\u062D \u0643\u0644 \u0627\u0644\u062D\u0633\u0627\u0628\u0627\u062A \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629\u061F')) {
+      saveHistory([]);
+      renderHistory();
+    }
+  });
+
   /* ------------------------------------------------------------- test hooks */
   window.__calc = {
+    build: BUILD,
+    history: function () { return loadHistory(); },
     press: press,
     getExpr: function () { return expr; },
     setExpr: function (v) { expr = v; justEvaluated = false; render(); },
@@ -641,9 +743,22 @@
 
   render();
 
+  var buildTag = document.getElementById('buildTag');
+  if (buildTag) buildTag.textContent = BUILD;
+
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    var hadController = !!navigator.serviceWorker.controller;
+    var refreshed = false;
     window.addEventListener('load', function () {
-      navigator.serviceWorker.register('./sw.js').catch(function () {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function (reg) {
+        try { reg.update(); } catch (e) {}
+        setInterval(function () { try { reg.update(); } catch (e) {} }, 30 * 60 * 1000);
+      }).catch(function () {});
+    });
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController || refreshed) return;
+      refreshed = true;
+      location.reload();
     });
   }
 })();
