@@ -142,6 +142,11 @@
     if (/^[0-9]{1,3}(?:[.,][0-9]{3})+$/.test(t) && t.charAt(0) !== '0') {
       return parseFloat(t.replace(/[.,]/g, ''));
     }
+    // "2,782.5" and "2.782,5"
+    if (t.charAt(0) !== '0' && /^[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?$/.test(t)) return parseFloat(t.replace(/,/g, ''));
+    if (t.charAt(0) !== '0' && /^[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]+)?$/.test(t)) {
+      return parseFloat(t.replace(/\./g, '').replace(',', '.'));
+    }
     if (/^[0-9]+,[0-9]+$/.test(t)) return parseFloat(t.replace(',', '.'));
     if (/^[0-9]+(\.[0-9]+)?$/.test(t)) return parseFloat(t);
     return null;
