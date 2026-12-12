@@ -116,13 +116,42 @@
 
   /* ------------------------------------------------------ spoken -> expression */
 
+  // "خمسماية" / "تلاتميه" / "سبعمائة": a unit word followed by a hundred suffix
+  var HUNDRED_SUFFIX = ['\u0645\u0627\u064A\u0647', '\u0645\u064A\u0647', '\u0645\u0627\u0626\u0647', '\u0645\u0627\u0626\u0629', '\u0645\u064A\u062A'];
+
+  function compositeHundred(t) {
+    for (var i = 0; i < HUNDRED_SUFFIX.length; i++) {
+      var suf = HUNDRED_SUFFIX[i];
+      if (t.length > suf.length && t.slice(-suf.length) === suf) {
+        var head = t.slice(0, -suf.length);
+        if (NUM[head] !== undefined && NUM[head] >= 2 && NUM[head] <= 9) return NUM[head] * 100;
+      }
+    }
+    return null;
+  }
+
+  function lookup(t) {
+    if (NUM[t] !== undefined) return NUM[t];
+    var c = compositeHundred(t);
+    return c === null ? undefined : c;
+  }
+
   function numWordValue(t) {
     if (/^[0-9]+(\.[0-9]+)?$/.test(t)) return parseFloat(t);
-    if (NUM[t] !== undefined) return NUM[t];
-    if (t.length > 2 && t.charAt(0) === '\u0648' && NUM[t.slice(1)] !== undefined) return NUM[t.slice(1)];
-    if (t.length > 3 && t.slice(0, 2) === '\u0627\u0644' && NUM[t.slice(2)] !== undefined) return NUM[t.slice(2)];
-    if (t.length > 4 && t.charAt(0) === '\u0648' && t.slice(1, 3) === '\u0627\u0644' && NUM[t.slice(3)] !== undefined) {
-      return NUM[t.slice(3)];
+    var v = lookup(t);
+    if (v !== undefined) return v;
+    // "وخمسماية", "المية", "والفين": the conjunction or the article is glued on
+    if (t.length > 2 && t.charAt(0) === '\u0648') {
+      v = lookup(t.slice(1));
+      if (v !== undefined) return v;
+    }
+    if (t.length > 3 && t.slice(0, 2) === '\u0627\u0644') {
+      v = lookup(t.slice(2));
+      if (v !== undefined) return v;
+    }
+    if (t.length > 4 && t.charAt(0) === '\u0648' && t.slice(1, 3) === '\u0627\u0644') {
+      v = lookup(t.slice(3));
+      if (v !== undefined) return v;
     }
     return null;
   }
