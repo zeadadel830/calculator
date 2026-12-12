@@ -163,19 +163,40 @@
     e.preventDefault();
   });
 
-  /* ------------------------------------------------------------ voice sheet */
+  /* ------------------------------------------------------------ voice
+     iOS Safari will not restart webkitSpeechRecognition in the same document: the second
+     session often starts (onstart fires) and then no audio ever arrives. So each session
+     gets its own throwaway document inside a hidden iframe, written and started
+     synchronously inside the tap so the user gesture still applies, and destroyed after,
+     which also releases the mic. One tap on the bar is listening; there is no second tap. */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  var session = null;                 // the one live recognition session, or null
+  var frame = null;
+  var session = null;
+  var heardText = '';
+
+  var voiceBar = document.getElementById('voiceBar');
+  var voiceText = document.getElementById('voiceText');
+  var voiceIcon = document.getElementById('voiceIcon');
+  var voiceEditBtn = document.getElementById('voiceEditBtn');
+  var voiceCloseBtn = document.getElementById('voiceCloseBtn');
+  var voiceMain = document.getElementById('voiceMain');
 
   var voiceSheet = document.getElementById('voiceSheet');
   var heardEl = document.getElementById('heard');
   var parsedExpr = document.getElementById('parsedExpr');
   var parsedRes = document.getElementById('parsedRes');
-  var voiceState = document.getElementById('voiceState');
-  var micBig = document.getElementById('micBig');
   var voiceApply = document.getElementById('voiceApply');
 
-  function setState(t) { voiceState.textContent = t; }
+  var START_DEADLINE = 1500;    // accepted but never started
+  var RESULT_DEADLINE = 4200;   // started but nothing heard
+
+  function bar(state, text) {
+    voiceBar.dataset.state = state;
+    voiceText.textContent = text;
+    voiceIcon.style.display = (state === 'listening' || state === 'idle') ? '' : 'none';
+    voiceEditBtn.hidden = !(state === 'heard' || state === 'error');
+    voiceCloseBtn.hidden = (state === 'idle');
+  }
 
   function updateParsed() {
     var txt = heardEl.value.trim();
@@ -200,160 +221,216 @@
     }
   }
 
-  /* iOS will not restart a recognition object it has already used, and a start that lands
-     while the previous one is still closing down silently does nothing. So: tear down the old
-     object, always build a new one, and never leave the button stuck when events stop coming. */
-  function teardown() {
+  /* ---- the speech document that lives inside the throwaway iframe ---- */
+  var SR_DOC = '<!doctype html><meta charset="utf-8"><title>sr</title><script>' +
+    '(function(){' +
+    'var rec=null;' +
+    'function post(m){try{parent.postMessage(Object.assign({__sr:1},m),"*")}catch(e){}}' +
+    'window.__start=function(lang){' +
+    'try{' +
+    'var SR=window.SpeechRecognition||window.webkitSpeechRecognition;' +
+    'if(!SR){post({t:"error",error:"unsupported"});return}' +
+    'rec=new SR();' +
+    'rec.lang=lang||"ar-EG";rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;' +
+    'rec.onstart=function(){post({t:"start"})};' +
+    'rec.onresult=function(ev){var fin="",int="";for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}post({t:"result",final:fin,interim:int})};' +
+    'rec.onerror=function(e){post({t:"error",error:(e&&e.error)||"unknown"})};' +
+    'rec.onend=function(){post({t:"end"})};' +
+    'rec.start();' +
+    '}catch(e){post({t:"error",error:"exception"})}' +
+    '};' +
+    'window.__stop=function(){try{if(rec){rec.onend=null;rec.onerror=null;rec.onresult=null;rec.abort()}}catch(e){}}' +
+    '})();' +
+    '<\/script>';
+
+  function dropFrame() {
+    if (!frame) return;
+    try { if (frame.contentWindow.__stop) frame.contentWindow.__stop(); } catch (e) {}
+    try { frame.src = 'about:blank'; } catch (e) {}
+    try { if (frame.parentNode) frame.parentNode.removeChild(frame); } catch (e) {}
+    frame = null;
+  }
+
+  function newFrame() {
+    dropFrame();
+    var f = document.createElement('iframe');
+    f.setAttribute('aria-hidden', 'true');
+    f.style.cssText = 'position:absolute;left:-9999px;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+    document.body.appendChild(f);
+    var doc = f.contentDocument || f.contentWindow.document;
+    doc.open();
+    doc.write(SR_DOC);
+    doc.close();
+    frame = f;
+    return f;
+  }
+
+  function errText(code) {
+    var m = {
+      'not-allowed': '\u0645\u062D\u062A\u0627\u062C \u062A\u0633\u0645\u062D \u0628\u0627\u0644\u0645\u0627\u064A\u0643',
+      'service-not-allowed': '\u0627\u0644\u062A\u0633\u062C\u064A\u0644 \u0645\u0634 \u0645\u062A\u0627\u062D \u0641\u064A \u0627\u0644\u0645\u062A\u0635\u0641\u062D',
+      'audio-capture': '\u0645\u0641\u064A\u0634 \u0645\u0627\u064A\u0643 \u0645\u062A\u0627\u062D',
+      'network': '\u0645\u062D\u062A\u0627\u062C \u0646\u062A \u0644\u0644\u062A\u0633\u062C\u064A\u0644',
+      'no-speech': '\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629',
+      'unsupported': '\u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647 \u0645\u0634 \u0628\u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0633\u062C\u064A\u0644',
+      'exception': '\u062D\u0635\u0644\u062A \u0645\u0634\u0643\u0644\u0629 \u0641\u064A \u0627\u0644\u062A\u0633\u062C\u064A\u0644'
+    }[code];
+    return m || '\u062D\u0635\u0644\u062A \u0645\u0634\u0643\u0644\u0629 \u0641\u064A \u0627\u0644\u062A\u0633\u062C\u064A\u0644';
+  }
+
+  function clearTimers(s) {
+    try { clearTimeout(s.tStart); } catch (e) {}
+    try { clearTimeout(s.tResult); } catch (e) {}
+  }
+
+  function fail(why) {
+    session = null;
+    dropFrame();
+    bar('error', why + ' \u2014 \u062F\u0648\u0633 \u0648\u062C\u0631\u0628 \u062A\u0627\u0646\u064A');
+  }
+
+  function retrySession(s, why) {
+    clearTimers(s);
+    if (session === s) session = null;
+    dropFrame();
+    if (s.attempt === 0) { setTimeout(function () { startVoice(1); }, 120); return; }
+    fail(why);
+  }
+
+  function startVoice(attempt) {
+    if (!SR) { bar('error', '\u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647 \u0645\u0634 \u0628\u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0633\u062C\u064A\u0644'); return; }
+    dropFrame();
+    session = null;
+    heardText = '';
+    bar('listening', attempt > 0
+      ? '\u0628\u062D\u0627\u0648\u0644 \u062A\u0627\u0646\u064A\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629'
+      : '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
+
+    var s = { attempt: attempt, started: false, final: '', t0: Date.now() };
+    session = s;
+
+    var f;
+    try { f = newFrame(); } catch (e) { fail('\u0645\u0634 \u0642\u0627\u062F\u0631 \u0623\u0641\u062A\u062D \u0627\u0644\u062A\u0633\u062C\u064A\u0644'); return; }
+    try {
+      if (typeof f.contentWindow.__start === 'function') f.contentWindow.__start('ar-EG');
+      else f.addEventListener('load', function () {
+        try { f.contentWindow.__start('ar-EG'); } catch (e) {}
+      });
+    } catch (e) {}
+
+    s.tStart = setTimeout(function () {
+      if (session !== s || s.started) return;
+      retrySession(s, '\u0627\u0644\u0645\u0627\u064A\u0643 \u0645\u0634 \u0628\u064A\u0628\u062F\u0623');
+    }, START_DEADLINE);
+
+    s.tResult = setTimeout(function () {
+      if (session !== s || s.final) return;
+      retrySession(s, '\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629');
+    }, RESULT_DEADLINE);
+  }
+
+  function stopVoice() {
     var s = session;
     session = null;
-    micBig.classList.remove('listening');
-    if (!s) return;
-    var r = s.rec;
-    try { r.onstart = null; r.onresult = null; r.onerror = null; r.onend = null; } catch (e) {}
-    try { r.abort(); } catch (e) {}
-    try { r.stop(); } catch (e) {}
+    if (s) clearTimers(s);
+    dropFrame();
+    if (heardText) bar('heard', '\u0633\u0645\u0639\u062A: ' + heardText);
+    else bar('idle', '\u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u0627\u0644\u0635\u0648\u062A');
   }
 
-  function openVoice() {
-    voiceSheet.hidden = false;
-    heardEl.value = '';
-    updateParsed();
-    if (!SR) {
-      setState('\u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647 \u0645\u0634 \u0628\u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0633\u062C\u064A\u0644. \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u0627\u0644\u064A\u062F.');
-      micBig.style.display = 'none';
-      heardEl.focus();
-      return;
-    }
-    micBig.style.display = '';
-    startListening(0);
-  }
-
-  function closeVoice() {
-    teardown();
-    voiceSheet.hidden = true;
-  }
-
-  function finishSession(s) {
-    if (s.ended) return;
-    s.ended = true;
+  function finishSession(s, text) {
+    clearTimers(s);
     if (session === s) session = null;
-    micBig.classList.remove('listening');
-    var text = heardEl.value.trim();
-    if (!text && s.prevText) {
-      heardEl.value = s.prevText;
-      updateParsed();
-      text = s.prevText;
+    dropFrame();
+    text = (text || '').trim();
+    if (!text) { fail('\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629'); return; }
+    heardText = text;
+    var r = core.computeText(text);
+    if (r.ok) {
+      expr = r.expression.replace(/\s+/g, '');
+      justEvaluated = true;
+      render();
+      bar('heard', '\u0633\u0645\u0639\u062A: ' + pretty(r.expression) + ' = ' + r.display);
+    } else {
+      bar('error', '\u0633\u0645\u0639\u062A: ' + text);
+      openSheet(text);
     }
-    if (s.errored) return;
-    if (text) setState('\u0639\u062F\u0651\u0644 \u0627\u0644\u0643\u0644\u0627\u0645 \u0644\u0648 \u0645\u062D\u062A\u0627\u062C \u0648\u0627\u0636\u063A\u0637 \u0627\u062D\u0633\u0628');
-    else setState('\u0645\u0634 \u0633\u0645\u0639\u062A \u062D\u0627\u062C\u0629\u060C \u062F\u0648\u0633 \u0648\u062C\u0631\u0628 \u062A\u0627\u0646\u064A.');
   }
 
-  function retryStart(attempt) {
-    teardown();
-    if (attempt >= 2) {
-      setState('\u0627\u0644\u0645\u0627\u064A\u0643 \u0645\u0634 \u0628\u064A\u0628\u062F\u0623. \u062F\u0648\u0633 \u0627\u0644\u0632\u0631\u0627\u0631 \u062A\u0627\u0646\u064A\u060C \u0623\u0648 \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629.');
-      return;
-    }
-    setState('\u0628\u062C\u0647\u0632 \u0627\u0644\u0645\u0627\u064A\u0643\u2026');
-    setTimeout(function () { startListening(attempt + 1); }, 280);
-  }
-
-  function startListening(attempt) {
-    if (!SR) return;
-    teardown();
-    var rec;
-    try { rec = new SR(); } catch (e) { setState('\u0645\u0634 \u0642\u0627\u062F\u0631 \u0623\u0634\u063A\u0644 \u0627\u0644\u0645\u0627\u064A\u0643.'); return; }
-    rec.lang = 'ar-EG';
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.maxAlternatives = 1;
-
-    var s = {
-      rec: rec, started: false, ended: false, errored: false,
-      final: '', prevText: heardEl.value.trim(), t0: Date.now()
-    };
-    session = s;
-    micBig.classList.add('listening');
-    setState('\u0628\u062A\u0643\u0644\u0645\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
-
-    rec.onstart = function () {
-      if (session !== s) return;
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.__sr !== 1) return;
+    var s = session;
+    if (!s) return;
+    if (d.t === 'start') {
       s.started = true;
-      setState('\u0628\u062A\u0643\u0644\u0645\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
-    };
-
-    rec.onresult = function (ev) {
-      if (session !== s) return;
-      var interim = '';
-      for (var i = ev.resultIndex; i < ev.results.length; i++) {
-        var t = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) s.final += t + ' ';
-        else interim += t;
+      clearTimeout(s.tStart);
+    } else if (d.t === 'result') {
+      if (d.final) s.final = (s.final + ' ' + d.final).trim();
+      var live = (s.final + ' ' + (d.interim || '')).trim();
+      if (live) {
+        var r = core.computeText(live);
+        if (r.ok) {
+          expr = r.expression.replace(/\s+/g, '');
+          justEvaluated = true;
+          render();
+          bar('listening', '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 ' + pretty(r.expression) + ' = ' + r.display);
+        }
       }
-      heardEl.value = (s.final + interim).trim();
-      updateParsed();
-    };
-
-    rec.onerror = function (ev) {
-      if (session !== s) return;
-      var code = ev && ev.error;
+      if (d.final) finishSession(s, s.final);
+    } else if (d.t === 'error') {
+      var code = d.error;
       if (code === 'aborted') return;
-      s.errored = true;
-      var msg = {
-        'not-allowed': '\u0645\u062D\u062A\u0627\u062C \u062A\u0633\u0645\u062D \u0628\u0627\u0644\u0645\u0627\u064A\u0643 \u0645\u0646 \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0645\u062A\u0635\u0641\u062D.',
-        'service-not-allowed': '\u0627\u0644\u062A\u0633\u062C\u064A\u0644 \u0645\u0634 \u0645\u062A\u0627\u062D \u0641\u064A \u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647.',
-        'no-speech': '\u0645\u0634 \u0633\u0645\u0639\u062A \u062D\u0627\u062C\u0629\u060C \u062F\u0648\u0633 \u0648\u062C\u0631\u0628 \u062A\u0627\u0646\u064A.',
-        'audio-capture': '\u0645\u0641\u064A\u0634 \u0645\u0627\u064A\u0643 \u0645\u062A\u0627\u062D.',
-        'network': '\u0645\u062D\u062A\u0627\u062C \u0646\u062A \u0644\u0644\u062A\u0633\u062C\u064A\u0644. \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u062F\u0644 \u0645\u0627 \u062A\u0642\u0648\u0644\u0647\u0627.'
-      }[code];
-      if (msg === undefined) msg = '\u062D\u0635\u0644\u062A \u0645\u0634\u0643\u0644\u0629 \u0641\u064A \u0627\u0644\u062A\u0633\u062C\u064A\u0644.';
-      if (msg) setState(msg);
-      finishSession(s);
-    };
-
-    rec.onend = function () {
-      if (session !== s) return;
-      finishSession(s);
-    };
-
-    try {
-      rec.start();
-    } catch (e) {
-      retryStart(attempt);
-      return;
+      clearTimers(s);
+      if (session === s) session = null;
+      dropFrame();
+      if (code === 'no-speech' && s.attempt === 0) { startVoice(1); return; }
+      fail(errText(code));
+    } else if (d.t === 'end') {
+      finishSession(s, s.final);
     }
-
-    setTimeout(function () {
-      if (session === s && !s.started && !s.ended) retryStart(attempt);
-    }, 2500);
-  }
-
-  micBig.addEventListener('click', function () {
-    if (session) {
-      teardown();
-      setState('\u0648\u0642\u0641\u062A \u0627\u0644\u062A\u0633\u062C\u064A\u0644. \u062F\u0648\u0633 \u062A\u0627\u0646\u064A \u0644\u0648 \u0639\u0627\u064A\u0632 \u062A\u0642\u0648\u0644\u0647\u0627 \u0645\u0646 \u062C\u062F\u064A\u062F.');
-      return;
-    }
-    startListening(0);
   });
 
+  /* ---- correction editor ---- */
+  function openSheet(text) {
+    voiceSheet.hidden = false;
+    heardEl.value = text || '';
+    updateParsed();
+    try { heardEl.focus(); } catch (e) {}
+  }
+  function closeSheet() { voiceSheet.hidden = true; }
+
+  voiceMain.addEventListener('click', function () {
+    if (session) { stopVoice(); return; }
+    startVoice(0);
+  });
+  voiceCloseBtn.addEventListener('click', function () {
+    var s = session;
+    session = null;
+    if (s) clearTimers(s);
+    dropFrame();
+    heardText = '';
+    bar('idle', '\u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u0627\u0644\u0635\u0648\u062A');
+  });
+  voiceEditBtn.addEventListener('click', function () { openSheet(heardText); });
+
   heardEl.addEventListener('input', updateParsed);
+  document.getElementById('voiceCancel').addEventListener('click', closeSheet);
+  document.getElementById('voiceCancel2').addEventListener('click', closeSheet);
+  voiceSheet.addEventListener('click', function (e) { if (e.target === voiceSheet) closeSheet(); });
 
   voiceApply.addEventListener('click', function () {
     var r = core.computeText(heardEl.value.trim());
     if (!r.ok) return;
     expr = r.expression.replace(/\s+/g, '');
-    justEvaluated = false;
     var e = core.evaluateExpression(expr);
-    if (e.ok) { lastValue = e.value; justEvaluated = true; }
-    closeVoice();
+    justEvaluated = !!e.ok;
+    lastValue = e.ok ? e.value : lastValue;
+    heardText = heardEl.value.trim();
+    closeSheet();
     render();
+    bar('heard', '\u0633\u0645\u0639\u062A: ' + pretty(r.expression) + ' = ' + r.display);
   });
-
-  document.getElementById('voiceCancel').addEventListener('click', closeVoice);
-  document.getElementById('voiceCancel2').addEventListener('click', closeVoice);
-  document.getElementById('micBar').addEventListener('click', openVoice);
 
   /* --------------------------------------------------------------- backdrop */
   var PRESETS = [
@@ -498,6 +575,19 @@
     }
   })();
 
+  /* keep the sheet above the iPhone keyboard */
+  (function () {
+    var vv = window.visualViewport;
+    if (!vv) return;
+    function sync() {
+      var kb = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+      document.documentElement.style.setProperty('--kb', Math.round(kb) + 'px');
+    }
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    sync();
+  })();
+
   /* ------------------------------------------------------------- test hooks */
   window.__calc = {
     press: press,
@@ -508,8 +598,18 @@
       updateParsed();
       voiceApply.click();
     },
-    openVoice: openVoice,
-    closeVoice: closeVoice,
+    openSheet: openSheet,
+    closeSheet: closeSheet,
+    startVoice: startVoice,
+    voice: function () {
+      return {
+        state: voiceBar.dataset.state,
+        text: voiceText.textContent,
+        session: !!session,
+        heard: heardText,
+        frames: document.querySelectorAll('iframe').length
+      };
+    },
     state: function () { return { expr: expr, shown: elResult.textContent, lastValue: lastValue }; },
     hasSR: !!SR
   };
