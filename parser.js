@@ -82,7 +82,7 @@
   addNum(1000000, 'مليون million');
   addNum(2000000, 'مليونين twomillion');
   addNum(1000000000, 'مليار billion');
-  addNum(0.5, 'نص half');
+  addNum(0.5, 'نص نصف half');
   addNum(0.25, 'ربع quarter');
 
   var IGNORE = Object.create(null);
@@ -318,7 +318,8 @@
         if (expectOperand) return { ok: false, error: 'syntax' };
         var top = output[output.length - 1];
         if (typeof top !== 'number') return { ok: false, error: 'syntax' };
-        output[output.length - 1] = top / 100;
+        // kept as a marker: "150000 - 1%" means 1% of 150000, not 0.01
+        output[output.length - 1] = { pct: top };
         prevKind = 'pct';
       } else if (tk.k === '(') {
         if (prevKind === 'num' || prevKind === ')' || prevKind === 'pct') stack.push('\u00D7');
@@ -356,28 +357,33 @@
       output.push(rest);
     }
 
+    function isPct(x) { return x !== null && typeof x === 'object'; }
+    function val(x) { return isPct(x) ? x.pct / 100 : x; }
+
     var st2 = [];
     for (var q = 0; q < output.length; q++) {
       var item = output[q];
-      if (typeof item === 'number') { st2.push(item); continue; }
+      if (typeof item === 'number' || isPct(item)) { st2.push(item); continue; }
       if (item === 'u-') {
         if (!st2.length) return { ok: false, error: 'syntax' };
-        st2.push(-st2.pop());
+        var u = st2.pop();
+        st2.push(isPct(u) ? { pct: -u.pct } : -u);
         continue;
       }
       if (st2.length < 2) return { ok: false, error: 'syntax' };
       var b = st2.pop(), a = st2.pop(), r;
-      if (item === '+') r = a + b;
-      else if (item === '-') r = a - b;
-      else if (item === '\u00D7') r = a * b;
+      if (item === '+') r = (isPct(b) && !isPct(a)) ? a + a * b.pct / 100 : val(a) + val(b);
+      else if (item === '-') r = (isPct(b) && !isPct(a)) ? a - a * b.pct / 100 : val(a) - val(b);
+      else if (item === '\u00D7') r = val(a) * val(b);
       else if (item === '\u00F7') {
-        if (b === 0) return { ok: false, error: 'div0' };
-        r = a / b;
+        var den = val(b);
+        if (den === 0) return { ok: false, error: 'div0' };
+        r = val(a) / den;
       } else return { ok: false, error: 'syntax' };
       st2.push(r);
     }
     if (st2.length !== 1) return { ok: false, error: 'syntax' };
-    var val = st2[0];
+    var val = isPct(st2[0]) ? st2[0].pct / 100 : st2[0];
     if (!isFinite(val)) return { ok: false, error: 'div0' };
     return { ok: true, value: val, display: formatNumber(val) };
   }
