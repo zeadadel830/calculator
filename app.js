@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var BUILD = 'v6';
+  var BUILD = 'v7';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -191,7 +191,8 @@
 
   var START_DEADLINE = 1500;    // accepted but never started
   var RESULT_DEADLINE = 4200;   // started but nothing heard
-  var QUIET_MS = 1400;          // no new words for this long -> close and compute
+  var QUIET_MS = 3000;          // no new words at all for this long -> close and compute
+  var NO_PROGRESS_MS = 8000;    // words keep churning but never get longer -> give up
 
   function bar(state, text) {
     voiceBar.dataset.state = state;
@@ -230,7 +231,7 @@
     'var rec=null,allText="",quiet=null,finished=false,last="";' +
     'function post(m){try{parent.postMessage(Object.assign({__sr:1},m),"*")}catch(e){}}' +
     'function armQuiet(ms){try{clearTimeout(quiet)}catch(e){}quiet=setTimeout(function(){done()},ms||1200)}' +
-    'function done(){if(finished)return;finished=true;if(allText)post({t:"done",text:allText});try{rec.stop()}catch(e){}}' +
+
     'window.__start=function(lang){' +
     'try{' +
     'var SR=window.SpeechRecognition||window.webkitSpeechRecognition;' +
@@ -243,10 +244,10 @@
     'for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}' +
     'if(fin)allText=(allText+" "+fin).replace(/\\s+/g," ").trim();' +
     'var live=(allText+" "+(int||"")).replace(/\\s+/g," ").trim();' +
-    'if(live&&live.length>last.length){last=live;armQuiet(1200)}' +
+    'last=live;' +
     'post({t:"result",final:fin,interim:int,text:live})};' +
     'rec.onerror=function(e){post({t:"error",error:(e&&e.error)||"unknown"})};' +
-    'rec.onend=function(){if(allText){armQuiet(250)}else{post({t:"end"})}};' +
+    'rec.onend=function(){post({t:"end"})};' +
     'rec.start();' +
     '}catch(e){post({t:"error",error:"exception"})}' +
     '};' +
@@ -319,7 +320,8 @@
       ? '\u0628\u062D\u0627\u0648\u0644 \u062A\u0627\u0646\u064A\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629'
       : '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
 
-    var s = { attempt: attempt, started: false, final: '', interim: '', live: '', lastGrowAt: Date.now(), t0: Date.now() };
+    var s = { attempt: attempt, started: false, final: '', interim: '', live: '',
+              lastGrowAt: Date.now(), lastChangeAt: Date.now(), t0: Date.now() };
     session = s;
 
     var f;
@@ -337,20 +339,24 @@
     }, START_DEADLINE);
 
     s.tResult = setTimeout(function () {
-      if (session !== s || s.final) return;
+      if (session !== s) return;
+      if (s.live || s.final || s.interim) return;   // he is talking: the silence timer decides
       retrySession(s, '\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629');
     }, RESULT_DEADLINE);
 
     s.tMax = setTimeout(function () {
       if (session !== s) return;
       finishSession(s, s.live || s.final || s.interim);
-    }, 12000);
+    }, 30000);
 
     // the page closes the session, not the recogniser: whatever the engine does with
     // finals or continuous mode, silence is measured here and dropping the frame ends the mic
     s.watch = setInterval(function () {
       if (session !== s) { clearInterval(s.watch); return; }
-      if (Date.now() - s.lastGrowAt < QUIET_MS) return;
+      var now = Date.now();
+      var quiet = now - s.lastChangeAt >= QUIET_MS;
+      var stuck = now - s.lastGrowAt >= NO_PROGRESS_MS;
+      if (!quiet && !stuck) return;
       clearInterval(s.watch);
       finishSession(s, s.live || s.final || s.interim);
     }, 250);
@@ -403,6 +409,7 @@
       if (d.interim) s.interim = d.interim.trim();
       var live = (d.text || '').trim() || (s.final + ' ' + s.interim).trim();
       if (live) {
+        if (live !== s.live) s.lastChangeAt = Date.now();
         if (live.length > (s.live || '').length) s.lastGrowAt = Date.now();
         s.live = live;
         var r = core.computeText(live);
@@ -416,8 +423,7 @@
     } else if (d.t === 'done') {
       finishSession(s, d.text || s.final || s.interim);
     } else if (d.t === 'end') {
-      var said = (s.final || s.interim || s.live || '').trim();
-      if (said) finishSession(s, said);
+      s.engineEnded = true;   // the page decides when it is over, from the last new words
     } else if (d.t === 'error') {
       var code = d.error;
       if (code === 'aborted') return;
