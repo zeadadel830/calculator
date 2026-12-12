@@ -1,8 +1,8 @@
 /* Every deploy gets a new cache name, so the old cache is dropped on activate.
    The page shell is always fetched from the network with cache:no-store, so a
    phone that has the app on its home screen still picks up a new build. */
-var CACHE = 'calc-v5';
-var ASSETS = ['./', './index.html', './app.js?v=5', './parser.js?v=5', './manifest.webmanifest?v=5'];
+var CACHE = 'calc-v6';
+var ASSETS = ['./', './index.html', './app.js?v=6', './parser.js?v=6', './manifest.webmanifest?v=6'];
 
 self.addEventListener('install', function (e) {
   self.skipWaiting();
