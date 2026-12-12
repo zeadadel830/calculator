@@ -395,7 +395,7 @@
           expr = r.expression.replace(/\s+/g, '');
           justEvaluated = true;
           render();
-          bar('listening', '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 ' + pretty(r.expression) + ' = ' + r.display);
+          bar('listening', '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
         }
       }
     } else if (d.t === 'done') {
