@@ -1,6 +1,8 @@
-/* network-first, cache as fallback: the app stays usable offline without serving stale builds */
-var CACHE = 'calc-v1';
-var ASSETS = ['./', './index.html', './app.js', './parser.js', './manifest.webmanifest', './icon-180.png'];
+/* Every deploy gets a new cache name, so the old cache is dropped on activate.
+   The page shell is always fetched from the network with cache:no-store, so a
+   phone that has the app on its home screen still picks up a new build. */
+var CACHE = 'calc-v5';
+var ASSETS = ['./', './index.html', './app.js?v=5', './parser.js?v=5', './manifest.webmanifest?v=5'];
 
 self.addEventListener('install', function (e) {
   self.skipWaiting();
@@ -17,8 +19,13 @@ self.addEventListener('activate', function (e) {
 
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
+  var isNav = e.request.mode === 'navigate';
+  var req = e.request;
+  if (isNav) {
+    try { req = new Request(e.request.url, { cache: 'no-store', credentials: 'same-origin' }); } catch (err) { req = e.request; }
+  }
   e.respondWith(
-    fetch(e.request).then(function (r) {
+    fetch(req).then(function (r) {
       var copy = r.clone();
       caches.open(CACHE).then(function (c) { c.put(e.request, copy); }).catch(function () {});
       return r;
