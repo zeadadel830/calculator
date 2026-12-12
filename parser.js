@@ -192,6 +192,7 @@
     var last = null;      // 'num' | 'op' | '(' | ')' | '%'
     var parens = 0;
     var leftover = [];
+    var incomplete = false;
 
     function flush() {
       if (!started) return;
@@ -276,10 +277,12 @@
       leftover.push(t);
     }
 
+    if (dec && started) incomplete = true;   // «… ناقص ٢٩٠ نقطة»: a decimal point with no digits after it
     flush();
     while (out.length && (out[out.length - 1] === '+' || out[out.length - 1] === '-' ||
            out[out.length - 1] === '\u00D7' || out[out.length - 1] === '\u00F7')) {
       out.pop();
+      incomplete = true;   // the sentence stopped on an operator, so it is not a calculation yet
     }
     while (parens > 0) { out.push(')'); parens--; }
 
@@ -288,6 +291,7 @@
       ok: /\d/.test(expression) && /[0-9]/.test(expression),
       expression: expression,
       heard: heard,
+      incomplete: incomplete,
       leftover: leftover
     };
   }
@@ -409,13 +413,17 @@
     var p = parseSpoken(text);
     if (!p.ok) return { ok: false, heard: p.heard, expression: '', error: 'empty' };
     var r = evaluateExpression(p.expression);
+    // a sentence that stops on an operator, or on a half-typed number, is not a result:
+    // it must never commit a total that only looks plausible
+    var inc = !!p.incomplete && r.ok;
     return {
-      ok: r.ok,
+      ok: r.ok && !inc,
       heard: p.heard,
       expression: p.expression,
-      value: r.ok ? r.value : null,
-      display: r.ok ? r.display : null,
-      error: r.ok ? null : (r.error || 'syntax'),
+      value: (r.ok && !inc) ? r.value : null,
+      display: (r.ok && !inc) ? r.display : null,
+      error: inc ? 'incomplete' : (r.ok ? null : (r.error || 'syntax')),
+      incomplete: inc,
       leftover: p.leftover
     };
   }
