@@ -136,8 +136,20 @@
     return c === null ? undefined : c;
   }
 
-  function numWordValue(t) {
+  function numberToken(t) {
+    if (!/^[0-9][0-9.,]*$/.test(t)) return null;
+    // "150,000" / "150.000" / "1,250,000": grouped thousands (a leading 0 stays decimal)
+    if (/^[0-9]{1,3}(?:[.,][0-9]{3})+$/.test(t) && t.charAt(0) !== '0') {
+      return parseFloat(t.replace(/[.,]/g, ''));
+    }
+    if (/^[0-9]+,[0-9]+$/.test(t)) return parseFloat(t.replace(',', '.'));
     if (/^[0-9]+(\.[0-9]+)?$/.test(t)) return parseFloat(t);
+    return null;
+  }
+
+  function numWordValue(t) {
+    var num = numberToken(t);
+    if (num !== null) return num;
     var v = lookup(t);
     if (v !== undefined) return v;
     // "وخمسماية", "المية", "والفين": the conjunction or the article is glued on
@@ -164,9 +176,8 @@
     s = s.replace(/(^|\s)(?:\u0641\u064A|\u0628)\s*(?:\u0627\u0644)?(?:\u0645\u064A\u0647|\u0645\u0627\u0626\u0647|\u0645\u0627\u064A\u0647|\u0645\u0626\u0647)(?=\s|$)/g, '$1% ');
     s = s.replace(/\bpercent\b/g, ' % ');
 
-    s = s.replace(/,/g, ' ');
-    s = s.replace(/([0-9])([^\s0-9.])/g, '$1 $2');
-    s = s.replace(/([^\s0-9.])([0-9])/g, '$1 $2');
+    s = s.replace(/([0-9])([^\s0-9.,])/g, '$1 $2');
+    s = s.replace(/([^\s0-9.,])([0-9])/g, '$1 $2');
     s = s.replace(/([+\-\u00D7\u00F7*/()%])/g, ' $1 ');
 
     var tokens = s.split(/\s+/).filter(function (t) { return t.length > 0; });
@@ -213,7 +224,8 @@
     }
 
     for (var i = 0; i < tokens.length; i++) {
-      var t = tokens[i];
+      var t = tokens[i].replace(/^[.,!?؟؛:]+/, '').replace(/[.,!?؟؛:]+$/, '');
+      if (!t) continue;
 
       if (t === '\u0648' || t === 'and' || t === '\u0648\u064A') continue;   // "مية وخمسين": joiner
 
