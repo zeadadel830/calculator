@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var BUILD = 'v7';
+  var BUILD = 'v8';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -215,11 +215,19 @@
     if (r.ok) {
       parsedExpr.textContent = pretty(r.expression);
       parsedRes.textContent = '= ' + r.display;
+      parsedRes.style.color = '';
       voiceApply.disabled = false;
       voiceApply.style.opacity = '1';
+    } else if (r.error === 'incomplete') {
+      parsedExpr.textContent = r.expression ? pretty(r.expression) : '';
+      parsedRes.textContent = '\u0643\u0645\u0651\u0644 \u0627\u0644\u062D\u0633\u0628\u0629';   // «كمّل الحسبة»
+      parsedRes.style.color = '#ffd60a';
+      voiceApply.disabled = true;
+      voiceApply.style.opacity = '.45';
     } else {
       parsedExpr.textContent = r.expression ? pretty(r.expression) : '\u0645\u0634 \u0641\u0627\u0647\u0645 \u0627\u0644\u062D\u0633\u0628\u0629';
       parsedRes.textContent = '';
+      parsedRes.style.color = '';
       voiceApply.disabled = true;
       voiceApply.style.opacity = '.45';
     }
@@ -321,7 +329,8 @@
       : '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
 
     var s = { attempt: attempt, started: false, final: '', interim: '', live: '',
-              lastGrowAt: Date.now(), lastChangeAt: Date.now(), t0: Date.now() };
+              lastGrowAt: Date.now(), lastChangeAt: Date.now(), t0: Date.now(),
+              prev: { expr: expr, justEvaluated: justEvaluated, lastValue: lastValue } };
     session = s;
 
     var f;
@@ -391,7 +400,13 @@
       addHistory(pretty(expr), r.display);
       bar('heard', '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
     } else {
-      bar('error', '\u0633\u0645\u0639\u062A: ' + text);
+      // stopped on an operator or on half a number, or plainly unparseable: never commit a
+      // result that only looks plausible, and never let it into the history
+      var inc = r.error === 'incomplete';
+      // the live preview may already have shown a number from the part he did say: put the
+      // screen back where it was, so nothing looks like a finished total
+      if (s.prev) { expr = s.prev.expr; justEvaluated = s.prev.justEvaluated; lastValue = s.prev.lastValue; render(); }
+      bar('error', (inc ? '\u0643\u0645\u0651\u0644 \u0627\u0644\u062D\u0633\u0628\u0629: ' : '\u0633\u0645\u0639\u062A: ') + text);
       openSheet(text);
     }
   }
