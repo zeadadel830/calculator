@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var BUILD = 'v5';
+  var BUILD = 'v6';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -191,6 +191,7 @@
 
   var START_DEADLINE = 1500;    // accepted but never started
   var RESULT_DEADLINE = 4200;   // started but nothing heard
+  var QUIET_MS = 1400;          // no new words for this long -> close and compute
 
   function bar(state, text) {
     voiceBar.dataset.state = state;
@@ -242,7 +243,7 @@
     'for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}' +
     'if(fin)allText=(allText+" "+fin).replace(/\\s+/g," ").trim();' +
     'var live=(allText+" "+(int||"")).replace(/\\s+/g," ").trim();' +
-    'if(live&&live!==last){last=live;armQuiet(1200)}' +
+    'if(live&&live.length>last.length){last=live;armQuiet(1200)}' +
     'post({t:"result",final:fin,interim:int,text:live})};' +
     'rec.onerror=function(e){post({t:"error",error:(e&&e.error)||"unknown"})};' +
     'rec.onend=function(){if(allText){armQuiet(250)}else{post({t:"end"})}};' +
@@ -292,6 +293,7 @@
     try { clearTimeout(s.tStart); } catch (e) {}
     try { clearTimeout(s.tResult); } catch (e) {}
     try { clearTimeout(s.tMax); } catch (e) {}
+    try { clearInterval(s.watch); } catch (e) {}
   }
 
   function fail(why) {
@@ -317,7 +319,7 @@
       ? '\u0628\u062D\u0627\u0648\u0644 \u062A\u0627\u0646\u064A\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629'
       : '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
 
-    var s = { attempt: attempt, started: false, final: '', interim: '', t0: Date.now() };
+    var s = { attempt: attempt, started: false, final: '', interim: '', live: '', lastGrowAt: Date.now(), t0: Date.now() };
     session = s;
 
     var f;
@@ -342,7 +344,16 @@
     s.tMax = setTimeout(function () {
       if (session !== s) return;
       finishSession(s, s.live || s.final || s.interim);
-    }, 15000);
+    }, 12000);
+
+    // the page closes the session, not the recogniser: whatever the engine does with
+    // finals or continuous mode, silence is measured here and dropping the frame ends the mic
+    s.watch = setInterval(function () {
+      if (session !== s) { clearInterval(s.watch); return; }
+      if (Date.now() - s.lastGrowAt < QUIET_MS) return;
+      clearInterval(s.watch);
+      finishSession(s, s.live || s.final || s.interim);
+    }, 250);
   }
 
   function stopVoice() {
@@ -392,6 +403,7 @@
       if (d.interim) s.interim = d.interim.trim();
       var live = (d.text || '').trim() || (s.final + ' ' + s.interim).trim();
       if (live) {
+        if (live.length > (s.live || '').length) s.lastGrowAt = Date.now();
         s.live = live;
         var r = core.computeText(live);
         if (r.ok) {
