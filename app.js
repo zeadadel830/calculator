@@ -165,8 +165,7 @@
 
   /* ------------------------------------------------------------ voice sheet */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  var rec = null;
-  var listening = false;
+  var session = null;                 // the one live recognition session, or null
 
   var voiceSheet = document.getElementById('voiceSheet');
   var heardEl = document.getElementById('heard');
@@ -175,8 +174,8 @@
   var voiceState = document.getElementById('voiceState');
   var micBig = document.getElementById('micBig');
   var voiceApply = document.getElementById('voiceApply');
-  var micBarLabel = document.getElementById('micBarLabel');
 
+  function setState(t) { voiceState.textContent = t; }
 
   function updateParsed() {
     var txt = heardEl.value.trim();
@@ -201,86 +200,142 @@
     }
   }
 
+  /* iOS will not restart a recognition object it has already used, and a start that lands
+     while the previous one is still closing down silently does nothing. So: tear down the old
+     object, always build a new one, and never leave the button stuck when events stop coming. */
+  function teardown() {
+    var s = session;
+    session = null;
+    micBig.classList.remove('listening');
+    if (!s) return;
+    var r = s.rec;
+    try { r.onstart = null; r.onresult = null; r.onerror = null; r.onend = null; } catch (e) {}
+    try { r.abort(); } catch (e) {}
+    try { r.stop(); } catch (e) {}
+  }
+
   function openVoice() {
     voiceSheet.hidden = false;
     heardEl.value = '';
     updateParsed();
     if (!SR) {
-      voiceState.textContent = '\u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647 \u0645\u0634 \u0628\u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0633\u062C\u064A\u0644. \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u0627\u0644\u064A\u062F.';
+      setState('\u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647 \u0645\u0634 \u0628\u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0633\u062C\u064A\u0644. \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u0627\u0644\u064A\u062F.');
       micBig.style.display = 'none';
       heardEl.focus();
       return;
     }
-    startListening();
+    micBig.style.display = '';
+    startListening(0);
   }
 
   function closeVoice() {
-    try { if (rec) rec.abort(); } catch (e) {}
-    listening = false;
-    micBig.classList.remove('listening');
+    teardown();
     voiceSheet.hidden = true;
   }
 
-  function stopUi() {
-    listening = false;
+  function finishSession(s) {
+    if (s.ended) return;
+    s.ended = true;
+    if (session === s) session = null;
     micBig.classList.remove('listening');
+    var text = heardEl.value.trim();
+    if (!text && s.prevText) {
+      heardEl.value = s.prevText;
+      updateParsed();
+      text = s.prevText;
+    }
+    if (s.errored) return;
+    if (text) setState('\u0639\u062F\u0651\u0644 \u0627\u0644\u0643\u0644\u0627\u0645 \u0644\u0648 \u0645\u062D\u062A\u0627\u062C \u0648\u0627\u0636\u063A\u0637 \u0627\u062D\u0633\u0628');
+    else setState('\u0645\u0634 \u0633\u0645\u0639\u062A \u062D\u0627\u062C\u0629\u060C \u062F\u0648\u0633 \u0648\u062C\u0631\u0628 \u062A\u0627\u0646\u064A.');
   }
 
-  function startListening() {
-    if (!SR || listening) return;
-    try { rec = new SR(); } catch (e) { voiceState.textContent = '\u0645\u0634 \u0642\u0627\u062F\u0631 \u0623\u0634\u063A\u0644 \u0627\u0644\u0645\u0627\u064A\u0643.'; return; }
+  function retryStart(attempt) {
+    teardown();
+    if (attempt >= 2) {
+      setState('\u0627\u0644\u0645\u0627\u064A\u0643 \u0645\u0634 \u0628\u064A\u0628\u062F\u0623. \u062F\u0648\u0633 \u0627\u0644\u0632\u0631\u0627\u0631 \u062A\u0627\u0646\u064A\u060C \u0623\u0648 \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629.');
+      return;
+    }
+    setState('\u0628\u062C\u0647\u0632 \u0627\u0644\u0645\u0627\u064A\u0643\u2026');
+    setTimeout(function () { startListening(attempt + 1); }, 280);
+  }
+
+  function startListening(attempt) {
+    if (!SR) return;
+    teardown();
+    var rec;
+    try { rec = new SR(); } catch (e) { setState('\u0645\u0634 \u0642\u0627\u062F\u0631 \u0623\u0634\u063A\u0644 \u0627\u0644\u0645\u0627\u064A\u0643.'); return; }
     rec.lang = 'ar-EG';
     rec.interimResults = true;
     rec.continuous = false;
     rec.maxAlternatives = 1;
 
-    var finalText = '';
-    var gotError = false;
-    listening = true;
+    var s = {
+      rec: rec, started: false, ended: false, errored: false,
+      final: '', prevText: heardEl.value.trim(), t0: Date.now()
+    };
+    session = s;
     micBig.classList.add('listening');
-    voiceState.textContent = '\u0628\u062A\u0643\u0644\u0645\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629';
+    setState('\u0628\u062A\u0643\u0644\u0645\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
+
+    rec.onstart = function () {
+      if (session !== s) return;
+      s.started = true;
+      setState('\u0628\u062A\u0643\u0644\u0645\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
+    };
 
     rec.onresult = function (ev) {
+      if (session !== s) return;
       var interim = '';
       for (var i = ev.resultIndex; i < ev.results.length; i++) {
         var t = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) finalText += t + ' ';
+        if (ev.results[i].isFinal) s.final += t + ' ';
         else interim += t;
       }
-      heardEl.value = (finalText + interim).trim();
+      heardEl.value = (s.final + interim).trim();
       updateParsed();
     };
 
     rec.onerror = function (ev) {
-      gotError = true;
+      if (session !== s) return;
       var code = ev && ev.error;
+      if (code === 'aborted') return;
+      s.errored = true;
       var msg = {
         'not-allowed': '\u0645\u062D\u062A\u0627\u062C \u062A\u0633\u0645\u062D \u0628\u0627\u0644\u0645\u0627\u064A\u0643 \u0645\u0646 \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0645\u062A\u0635\u0641\u062D.',
         'service-not-allowed': '\u0627\u0644\u062A\u0633\u062C\u064A\u0644 \u0645\u0634 \u0645\u062A\u0627\u062D \u0641\u064A \u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647.',
         'no-speech': '\u0645\u0634 \u0633\u0645\u0639\u062A \u062D\u0627\u062C\u0629\u060C \u062F\u0648\u0633 \u0648\u062C\u0631\u0628 \u062A\u0627\u0646\u064A.',
         'audio-capture': '\u0645\u0641\u064A\u0634 \u0645\u0627\u064A\u0643 \u0645\u062A\u0627\u062D.',
-        'network': '\u0645\u062D\u062A\u0627\u062C \u0646\u062A \u0644\u0644\u062A\u0633\u062C\u064A\u0644. \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u062F\u0644 \u0645\u0627 \u062A\u0642\u0648\u0644\u0647\u0627.',
-        'aborted': ''
+        'network': '\u0645\u062D\u062A\u0627\u062C \u0646\u062A \u0644\u0644\u062A\u0633\u062C\u064A\u0644. \u0627\u0643\u062A\u0628 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u062F\u0644 \u0645\u0627 \u062A\u0642\u0648\u0644\u0647\u0627.'
       }[code];
       if (msg === undefined) msg = '\u062D\u0635\u0644\u062A \u0645\u0634\u0643\u0644\u0629 \u0641\u064A \u0627\u0644\u062A\u0633\u062C\u064A\u0644.';
-      if (msg) voiceState.textContent = msg;
-      stopUi();
+      if (msg) setState(msg);
+      finishSession(s);
     };
 
     rec.onend = function () {
-      stopUi();
-      if (!gotError) {
-        if (heardEl.value.trim()) voiceState.textContent = '\u0639\u062F\u0651\u0644 \u0627\u0644\u0643\u0644\u0627\u0645 \u0644\u0648 \u0645\u062D\u062A\u0627\u062C \u0648\u0627\u0636\u063A\u0637 \u0627\u062D\u0633\u0628';
-        else voiceState.textContent = '\u0645\u0634 \u0633\u0645\u0639\u062A \u062D\u0627\u062C\u0629\u060C \u062F\u0648\u0633 \u0648\u062C\u0631\u0628 \u062A\u0627\u0646\u064A.';
-      }
+      if (session !== s) return;
+      finishSession(s);
     };
 
-    try { rec.start(); } catch (e) { stopUi(); }
+    try {
+      rec.start();
+    } catch (e) {
+      retryStart(attempt);
+      return;
+    }
+
+    setTimeout(function () {
+      if (session === s && !s.started && !s.ended) retryStart(attempt);
+    }, 2500);
   }
 
   micBig.addEventListener('click', function () {
-    if (listening) { try { rec.stop(); } catch (e) {} return; }
-    startListening();
+    if (session) {
+      teardown();
+      setState('\u0648\u0642\u0641\u062A \u0627\u0644\u062A\u0633\u062C\u064A\u0644. \u062F\u0648\u0633 \u062A\u0627\u0646\u064A \u0644\u0648 \u0639\u0627\u064A\u0632 \u062A\u0642\u0648\u0644\u0647\u0627 \u0645\u0646 \u062C\u062F\u064A\u062F.');
+      return;
+    }
+    startListening(0);
   });
 
   heardEl.addEventListener('input', updateParsed);
