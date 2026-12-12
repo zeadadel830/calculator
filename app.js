@@ -233,7 +233,10 @@
     'rec=new SR();' +
     'rec.lang=lang||"ar-EG";rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;' +
     'rec.onstart=function(){post({t:"start"})};' +
-    'rec.onresult=function(ev){var fin="",int="";for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}post({t:"result",final:fin,interim:int})};' +
+    'var lastText="",quiet=null;' +
+    'function armQuiet(){try{clearTimeout(quiet)}catch(e){}quiet=setTimeout(function(){if(!lastText)return;post({t:"result",final:lastText+" ",interim:""});try{rec.stop()}catch(e){}},1200)}' +
+    'rec.onresult=function(ev){var fin="",int="";for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}var now=(fin+int).replace(/\\s+/g," ").trim();if(now&&now!==lastText){lastText=now;armQuiet()}post({t:"result",final:fin,interim:int})};' +
+    'rec.onspeechend=function(){if(lastText)armQuiet()};' +
     'rec.onerror=function(e){post({t:"error",error:(e&&e.error)||"unknown"})};' +
     'rec.onend=function(){post({t:"end"})};' +
     'rec.start();' +
@@ -306,7 +309,7 @@
       ? '\u0628\u062D\u0627\u0648\u0644 \u062A\u0627\u0646\u064A\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629'
       : '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
 
-    var s = { attempt: attempt, started: false, final: '', t0: Date.now() };
+    var s = { attempt: attempt, started: false, final: '', interim: '', t0: Date.now() };
     session = s;
 
     var f;
@@ -331,6 +334,10 @@
 
   function stopVoice() {
     var s = session;
+    if (s) {
+      var said = (s.final || s.interim || '').trim();
+      if (said) { finishSession(s, said); return; }
+    }
     session = null;
     if (s) clearTimers(s);
     dropFrame();
@@ -343,6 +350,7 @@
     if (session === s) session = null;
     dropFrame();
     text = (text || '').trim();
+    if (!text) text = (s.interim || '').trim();
     if (!text) { fail('\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629'); return; }
     heardText = text;
     var r = core.computeText(text);
@@ -350,7 +358,7 @@
       expr = r.expression.replace(/\s+/g, '');
       justEvaluated = true;
       render();
-      bar('heard', '\u0633\u0645\u0639\u062A: ' + pretty(r.expression) + ' = ' + r.display);
+      bar('heard', '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
     } else {
       bar('error', '\u0633\u0645\u0639\u062A: ' + text);
       openSheet(text);
@@ -367,6 +375,7 @@
       clearTimeout(s.tStart);
     } else if (d.t === 'result') {
       if (d.final) s.final = (s.final + ' ' + d.final).trim();
+      if (d.interim) s.interim = d.interim.trim();
       var live = (s.final + ' ' + (d.interim || '')).trim();
       if (live) {
         var r = core.computeText(live);
@@ -429,7 +438,7 @@
     heardText = heardEl.value.trim();
     closeSheet();
     render();
-    bar('heard', '\u0633\u0645\u0639\u062A: ' + pretty(r.expression) + ' = ' + r.display);
+    bar('heard', '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
   });
 
   /* --------------------------------------------------------------- backdrop */
