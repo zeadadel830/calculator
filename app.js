@@ -224,21 +224,26 @@
   /* ---- the speech document that lives inside the throwaway iframe ---- */
   var SR_DOC = '<!doctype html><meta charset="utf-8"><title>sr</title><script>' +
     '(function(){' +
-    'var rec=null;' +
+    'var rec=null,allText="",quiet=null,finished=false,last="";' +
     'function post(m){try{parent.postMessage(Object.assign({__sr:1},m),"*")}catch(e){}}' +
+    'function armQuiet(ms){try{clearTimeout(quiet)}catch(e){}quiet=setTimeout(function(){done()},ms||1200)}' +
+    'function done(){if(finished)return;finished=true;if(allText)post({t:"done",text:allText});try{rec.stop()}catch(e){}}' +
     'window.__start=function(lang){' +
     'try{' +
     'var SR=window.SpeechRecognition||window.webkitSpeechRecognition;' +
     'if(!SR){post({t:"error",error:"unsupported"});return}' +
     'rec=new SR();' +
-    'rec.lang=lang||"ar-EG";rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;' +
+    'rec.lang=lang||"ar-EG";rec.interimResults=true;rec.continuous=true;rec.maxAlternatives=1;' +
     'rec.onstart=function(){post({t:"start"})};' +
-    'var lastText="",quiet=null;' +
-    'function armQuiet(){try{clearTimeout(quiet)}catch(e){}quiet=setTimeout(function(){if(!lastText)return;post({t:"result",final:lastText+" ",interim:""});try{rec.stop()}catch(e){}},1200)}' +
-    'rec.onresult=function(ev){var fin="",int="";for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}var now=(fin+int).replace(/\\s+/g," ").trim();if(now&&now!==lastText){lastText=now;armQuiet()}post({t:"result",final:fin,interim:int})};' +
-    'rec.onspeechend=function(){if(lastText)armQuiet()};' +
+    'rec.onresult=function(ev){' +
+    'var fin="",int="";' +
+    'for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}' +
+    'if(fin)allText=(allText+" "+fin).replace(/\\s+/g," ").trim();' +
+    'var live=(allText+" "+(int||"")).replace(/\\s+/g," ").trim();' +
+    'if(live&&live!==last){last=live;armQuiet(1200)}' +
+    'post({t:"result",final:fin,interim:int,text:live})};' +
     'rec.onerror=function(e){post({t:"error",error:(e&&e.error)||"unknown"})};' +
-    'rec.onend=function(){post({t:"end"})};' +
+    'rec.onend=function(){if(allText){armQuiet(250)}else{post({t:"end"})}};' +
     'rec.start();' +
     '}catch(e){post({t:"error",error:"exception"})}' +
     '};' +
@@ -284,6 +289,7 @@
   function clearTimers(s) {
     try { clearTimeout(s.tStart); } catch (e) {}
     try { clearTimeout(s.tResult); } catch (e) {}
+    try { clearTimeout(s.tMax); } catch (e) {}
   }
 
   function fail(why) {
@@ -330,6 +336,11 @@
       if (session !== s || s.final) return;
       retrySession(s, '\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629');
     }, RESULT_DEADLINE);
+
+    s.tMax = setTimeout(function () {
+      if (session !== s) return;
+      finishSession(s, s.live || s.final || s.interim);
+    }, 15000);
   }
 
   function stopVoice() {
@@ -350,7 +361,7 @@
     if (session === s) session = null;
     dropFrame();
     text = (text || '').trim();
-    if (!text) text = (s.interim || '').trim();
+    if (!text) text = (s.final || s.interim || s.live || '').trim();
     if (!text) { fail('\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629'); return; }
     heardText = text;
     var r = core.computeText(text);
@@ -376,8 +387,9 @@
     } else if (d.t === 'result') {
       if (d.final) s.final = (s.final + ' ' + d.final).trim();
       if (d.interim) s.interim = d.interim.trim();
-      var live = (s.final + ' ' + (d.interim || '')).trim();
+      var live = (d.text || '').trim() || (s.final + ' ' + s.interim).trim();
       if (live) {
+        s.live = live;
         var r = core.computeText(live);
         if (r.ok) {
           expr = r.expression.replace(/\s+/g, '');
@@ -386,7 +398,11 @@
           bar('listening', '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 ' + pretty(r.expression) + ' = ' + r.display);
         }
       }
-      if (d.final) finishSession(s, s.final);
+    } else if (d.t === 'done') {
+      finishSession(s, d.text || s.final || s.interim);
+    } else if (d.t === 'end') {
+      var said = (s.final || s.interim || s.live || '').trim();
+      if (said) finishSession(s, said);
     } else if (d.t === 'error') {
       var code = d.error;
       if (code === 'aborted') return;
