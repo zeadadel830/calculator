@@ -54,7 +54,6 @@
   .icon-chip { width: 46px; padding: 0; justify-content: center; }
   .icon-chip svg { width: 20px; height: 20px; }
   .chip svg { width: 18px; height: 18px; }
-  .micbar svg { flex: none; }
 
   .display {
     flex: 1; min-height: 0; display: flex; flex-direction: column;
@@ -92,23 +91,41 @@
   .key.zero { grid-column: span 2; aspect-ratio: auto; border-radius: 999px; justify-content: flex-start; padding-left: 8.5%; }
   .key:active { filter: brightness(1.45); transform: scale(.96); }
 
-  .micbar {
-    flex: none; margin-top: 12px; height: 54px; border-radius: 27px;
+  .voicebar {
+    flex: none; margin-top: 12px; height: 54px; border-radius: 27px; padding: 0 8px 0 14px;
+    display: flex; align-items: center; gap: 8px;
     border: 1px solid rgba(255,159,10,.45); background: rgba(255,159,10,.14);
-    color: var(--op); font-family: inherit; font-size: 16px;
-    display: flex; align-items: center; justify-content: center; gap: 8px;
   }
-  .micbar:active { background: rgba(255,159,10,.26); }
-  .micbar svg { width: 22px; height: 22px; }
+  .voicebar[data-state="listening"] { border-color: var(--op); background: rgba(255,159,10,.24); }
+  .voicebar[data-state="error"] { border-color: rgba(255,90,80,.55); background: rgba(255,90,80,.14); }
+  .voicebar[data-state="heard"] { border-color: rgba(90,220,140,.5); background: rgba(90,220,140,.13); }
+  .voicebar-main {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+    background: none; border: 0; padding: 0; color: var(--op);
+    font-family: inherit; font-size: 16px; text-align: right;
+  }
+  .voicebar[data-state="heard"] .voicebar-main { color: #6ee7a0; }
+  .voicebar[data-state="error"] .voicebar-main { color: #ff8a80; }
+  .voicebar-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .voicebar-main svg { width: 22px; height: 22px; flex: none; }
+  .voicebar .dot { width: 9px; height: 9px; border-radius: 50%; background: #ff3b30; flex: none; display: none; }
+  .voicebar[data-state="listening"] .dot { display: block; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .voicebar .side {
+    flex: none; height: 34px; padding: 0 12px; border: 0; border-radius: 14px;
+    background: rgba(255,255,255,.14); color: #fff; font-family: inherit; font-size: 14px;
+  }
+  .voicebar .side[hidden] { display: none; }
 
   /* sheets */
   .sheet {
-    position: fixed; inset: 0; z-index: 20; display: flex; align-items: flex-end;
+    position: fixed; inset: 0 0 var(--kb, 0px) 0; z-index: 20; display: flex; align-items: flex-end;
+    overflow-y: auto;
     background: rgba(0,0,0,.55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
   }
   .sheet[hidden] { display: none; }
   .sheet-card {
-    width: 100%; background: #1c1c1e; border-radius: 24px 24px 0 0;
+    width: 100%; max-height: 100%; overflow-y: auto; background: #1c1c1e; border-radius: 24px 24px 0 0;
     padding: 16px 16px calc(env(safe-area-inset-bottom, 0px) + 18px);
     display: flex; flex-direction: column; gap: 12px;
     animation: up .2s ease-out;
@@ -138,6 +155,16 @@
     text-align: right; direction: rtl; line-height: 1.5;
   }
   .heard:focus { outline: none; border-color: var(--op); }
+  .voice-warn {
+    background: rgba(255,159,10,.14); border: 1px solid rgba(255,159,10,.45);
+    color: #ffb340; border-radius: 12px; padding: 9px 12px; font-size: 13px; line-height: 1.5;
+  }
+  .voice-warn[hidden] { display: none; }
+  .linkbtn {
+    display: block; margin-top: 6px; padding: 0; border: 0; background: none;
+    color: #ffb340; font-family: inherit; font-size: 12px; text-decoration: underline;
+  }
+  .voice-hint { font-size: 12px; color: rgba(255,255,255,.5); line-height: 1.5; text-align: center; }
   .parsed {
     display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
     background: #111; border-radius: 14px; padding: 10px 12px; direction: ltr; justify-content: flex-end;
@@ -219,34 +246,30 @@
     <button class="key op" data-k="EQ" type="button">=</button>
   </div>
 
-  <button class="micbar" id="micBar" type="button">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-      <rect x="9" y="2.6" width="6" height="11.2" rx="3"></rect>
-      <path d="M5.2 11.4a6.8 6.8 0 0 0 13.6 0"></path>
-      <path d="M12 18.2v3"></path>
-    </svg>
-    <span id="micBarLabel">قول الحسبة بالصوت</span>
-  </button>
+  <div class="voicebar" id="voiceBar" data-state="idle">
+    <button class="voicebar-main" id="voiceMain" type="button" aria-label="قول الحسبة بالصوت">
+      <span class="dot"></span>
+      <svg id="voiceIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+        <rect x="9" y="2.6" width="6" height="11.2" rx="3"></rect>
+        <path d="M5.2 11.4a6.8 6.8 0 0 0 13.6 0"></path>
+        <path d="M12 18.2v3"></path>
+      </svg>
+      <span id="voiceText">قول الحسبة بالصوت</span>
+    </button>
+    <button class="side" id="voiceEditBtn" type="button" hidden>تعديل</button>
+    <button class="side" id="voiceCloseBtn" type="button" hidden>✕</button>
+  </div>
 </div>
 
-<!-- voice sheet -->
+<!-- correction editor -->
 <div class="sheet" id="voiceSheet" hidden>
   <div class="sheet-card">
     <div class="sheet-head">
-      <span class="sheet-title">اسمع الحسبة</span>
+      <span class="sheet-title">عدّل الحسبة</span>
       <button class="sheet-x" id="voiceCancel" type="button" aria-label="إلغاء">✕</button>
     </div>
-    <div class="mic-wrap">
-      <button class="mic-big" id="micBig" type="button" aria-label="سجّل">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-      <rect x="9" y="2.6" width="6" height="11.2" rx="3"></rect>
-      <path d="M5.2 11.4a6.8 6.8 0 0 0 13.6 0"></path>
-      <path d="M12 18.2v3"></path>
-    </svg>
-      </button>
-      <div class="voice-state" id="voiceState">اضغط واتكلم</div>
-    </div>
-    <textarea class="heard" id="heard" rows="2" placeholder="مثال: مية وخمسين ناقص عشرين" spellcheck="false"></textarea>
+    <textarea class="heard" id="heard" rows="3" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" placeholder="اكتب الحسبة… مثال: مية وخمسين ناقص عشرين" spellcheck="false"></textarea>
+    <div class="voice-hint">تقدر تعدّل الكلام اللي اتسمع، أو تكتب الحسبة بنفسك.</div>
     <div class="parsed">
       <span class="parsed-lbl">الحسبة</span>
       <span class="parsed-expr" id="parsedExpr">—</span>
