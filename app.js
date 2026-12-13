@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var BUILD = 'v8';
+  var BUILD = 'v9';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -166,15 +166,22 @@
   });
 
   /* ------------------------------------------------------------ voice
+     One tap opens the voice session. From then on the page keeps listening by itself:
+     every utterance that adds up is committed to the screen and the mic re-arms for the
+     next calculation with no further tap. The session ends when he stops talking — 3s of
+     silence closes the calculation (the agreed time), and if nothing new comes in the next
+     5s the whole session closes on its own.
+
      iOS Safari will not restart webkitSpeechRecognition in the same document: the second
-     session often starts (onstart fires) and then no audio ever arrives. So each session
+     session often starts (onstart fires) and then no audio ever arrives. So each utterance
      gets its own throwaway document inside a hidden iframe, written and started
-     synchronously inside the tap so the user gesture still applies, and destroyed after,
-     which also releases the mic. One tap on the bar is listening; there is no second tap. */
+     synchronously, and destroyed after, which also releases the mic. */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
   var frame = null;
   var session = null;
   var heardText = '';
+  var cont = false;      // a voice session is open and re-arming itself
+  var lastLine = '';     // the last line the bar showed, put back when a session closes
 
   var voiceBar = document.getElementById('voiceBar');
   var voiceText = document.getElementById('voiceText');
@@ -189,10 +196,17 @@
   var parsedRes = document.getElementById('parsedRes');
   var voiceApply = document.getElementById('voiceApply');
 
-  var START_DEADLINE = 1500;    // accepted but never started
-  var RESULT_DEADLINE = 4200;   // started but nothing heard
-  var QUIET_MS = 3000;          // no new words at all for this long -> close and compute
-  var NO_PROGRESS_MS = 8000;    // words keep churning but never get longer -> give up
+  var START_DEADLINE = 1500;     // accepted but never started
+  var RESULT_DEADLINE = 4200;    // started but nothing heard
+  var QUIET_MS = 3000;           // no new words for this long -> commit and re-arm
+  var NO_PROGRESS_MS = 8000;     // words keep churning but never get longer -> give up
+  var NEXT_GRACE_MS = 5000;      // after a committed calculation, how long the mic waits for the next one
+  var UTTERANCE_MAX_MS = 30000;  // ceiling on one utterance
+  var REARM_DELAY = 150;
+
+  var BAR_IDLE = 'قول الحسبة بالصوت';
+  var BAR_NEXT = 'مستني الحسبة الجاية…';
+  var BAR_OFFLINE = 'مفيش نت — الصوت محتاج نت';
 
   function bar(state, text) {
     voiceBar.dataset.state = state;
@@ -200,6 +214,23 @@
     voiceIcon.style.display = (state === 'listening' || state === 'idle') ? '' : 'none';
     voiceEditBtn.hidden = !(state === 'heard' || state === 'error');
     voiceCloseBtn.hidden = (state === 'idle');
+  }
+
+  function isOnline() { return navigator.onLine !== false; }
+
+  /* A spoken calculation on its own, or — when it starts with an operator and the screen
+     already holds a result — that result continued ("× ٣" after ٥٦ is 168). */
+  function computeLive(text) {
+    var t = String(text == null ? '' : text).trim();
+    if (!t) return core.computeText(t);
+    if (lastValue != null) {
+      var n = core.normalize(t).trim();
+      if (/^[+\-\u00D7\u00F7%]/.test(n)) {
+        var joined = core.computeText(core.formatNumber(lastValue) + ' ' + t);
+        if (joined.ok) return joined;
+      }
+    }
+    return core.computeText(t);
   }
 
   function updateParsed() {
@@ -290,7 +321,7 @@
       'not-allowed': '\u0645\u062D\u062A\u0627\u062C \u062A\u0633\u0645\u062D \u0628\u0627\u0644\u0645\u0627\u064A\u0643',
       'service-not-allowed': '\u0627\u0644\u062A\u0633\u062C\u064A\u0644 \u0645\u0634 \u0645\u062A\u0627\u062D \u0641\u064A \u0627\u0644\u0645\u062A\u0635\u0641\u062D',
       'audio-capture': '\u0645\u0641\u064A\u0634 \u0645\u0627\u064A\u0643 \u0645\u062A\u0627\u062D',
-      'network': '\u0645\u062D\u062A\u0627\u062C \u0646\u062A \u0644\u0644\u062A\u0633\u062C\u064A\u0644',
+      'network': '\u0627\u0644\u0635\u0648\u062A \u0645\u062D\u062A\u0627\u062C \u0646\u062A \u2014 \u0627\u0644\u062D\u0633\u0628 \u0628\u0627\u0644\u0623\u0632\u0631\u0627\u0631 \u0634\u063A\u0627\u0644 \u0639\u0627\u062F\u064A',
       'no-speech': '\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629',
       'unsupported': '\u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647 \u0645\u0634 \u0628\u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0633\u062C\u064A\u0644',
       'exception': '\u062D\u0635\u0644\u062A \u0645\u0634\u0643\u0644\u0629 \u0641\u064A \u0627\u0644\u062A\u0633\u062C\u064A\u0644'
@@ -305,30 +336,65 @@
     try { clearInterval(s.watch); } catch (e) {}
   }
 
+  function idleBar() {
+    if (lastLine) { bar('heard', lastLine); return; }
+    bar('idle', isOnline() ? BAR_IDLE : BAR_OFFLINE);
+  }
+
   function fail(why) {
+    cont = false;
     session = null;
     dropFrame();
     bar('error', why + ' \u2014 \u062F\u0648\u0633 \u0648\u062C\u0631\u0628 \u062A\u0627\u0646\u064A');
+  }
+
+  /* the session ends quietly: nothing is wrong, he just stopped talking */
+  function closeVoiceSession() {
+    var s = session;
+    session = null;
+    if (s) clearTimers(s);
+    dropFrame();
+    cont = false;
+    idleBar();
+  }
+
+  /* the mic would not re-open by itself (iOS asks for a tap): keep the result, ask for the tap */
+  function micStopped() {
+    cont = false;
+    session = null;
+    dropFrame();
+    if (lastLine) bar('heard', '\u062F\u0648\u0633 \u0627\u0644\u0645\u0627\u064A\u0643 \u062A\u0643\u0645\u0651\u0644');   // «دوس المايك تكمّل»
+    else bar('idle', isOnline() ? BAR_IDLE : BAR_OFFLINE);
+  }
+
+  function rearm() {
+    if (!cont) return;
+    setTimeout(function () {
+      if (cont && !session) startVoice(0, { next: true });
+    }, REARM_DELAY);
   }
 
   function retrySession(s, why) {
     clearTimers(s);
     if (session === s) session = null;
     dropFrame();
-    if (s.attempt === 0) { setTimeout(function () { startVoice(1); }, 120); return; }
+    if (s.attempt === 0) { setTimeout(function () { startVoice(1, { next: s.next }); }, 120); return; }
+    if (s.next) { micStopped(); return; }
     fail(why);
   }
 
-  function startVoice(attempt) {
+  function startVoice(attempt, opts) {
+    opts = opts || {};
+    var next = !!opts.next;
     if (!SR) { bar('error', '\u0627\u0644\u0645\u062A\u0635\u0641\u062D \u062F\u0647 \u0645\u0634 \u0628\u064A\u062F\u0639\u0645 \u0627\u0644\u062A\u0633\u062C\u064A\u0644'); return; }
     dropFrame();
     session = null;
-    heardText = '';
-    bar('listening', attempt > 0
-      ? '\u0628\u062D\u0627\u0648\u0644 \u062A\u0627\u0646\u064A\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629'
-      : '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629');
+    if (!next) heardText = '';   // the last utterance stays available for «تعديل»
+    bar('listening', next
+      ? BAR_NEXT
+      : (attempt > 0 ? '\u0628\u062D\u0627\u0648\u0644 \u062A\u0627\u0646\u064A\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629' : '\u0628\u062A\u0633\u0645\u0639\u0643\u2026 \u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629'));
 
-    var s = { attempt: attempt, started: false, final: '', interim: '', live: '',
+    var s = { attempt: attempt, next: next, started: false, final: '', interim: '', live: '',
               lastGrowAt: Date.now(), lastChangeAt: Date.now(), t0: Date.now(),
               prev: { expr: expr, justEvaluated: justEvaluated, lastValue: lastValue } };
     session = s;
@@ -350,13 +416,14 @@
     s.tResult = setTimeout(function () {
       if (session !== s) return;
       if (s.live || s.final || s.interim) return;   // he is talking: the silence timer decides
+      if (s.next) { closeVoiceSession(); return; }  // he stopped: the session is over, quietly
       retrySession(s, '\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629');
-    }, RESULT_DEADLINE);
+    }, next ? NEXT_GRACE_MS : RESULT_DEADLINE);
 
     s.tMax = setTimeout(function () {
       if (session !== s) return;
       finishSession(s, s.live || s.final || s.interim);
-    }, 30000);
+    }, UTTERANCE_MAX_MS);
 
     // the page closes the session, not the recogniser: whatever the engine does with
     // finals or continuous mode, silence is measured here and dropping the frame ends the mic
@@ -373,15 +440,12 @@
 
   function stopVoice() {
     var s = session;
+    cont = false;                      // a tap on the bar always ends the session
     if (s) {
       var said = (s.final || s.interim || '').trim();
       if (said) { finishSession(s, said); return; }
     }
-    session = null;
-    if (s) clearTimers(s);
-    dropFrame();
-    if (heardText) bar('heard', '\u0633\u0645\u0639\u062A: ' + heardText);
-    else bar('idle', '\u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u0627\u0644\u0635\u0648\u062A');
+    closeVoiceSession();
   }
 
   function finishSession(s, text) {
@@ -390,15 +454,21 @@
     dropFrame();
     text = (text || '').trim();
     if (!text) text = (s.final || s.interim || s.live || '').trim();
-    if (!text) { fail('\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629'); return; }
+    if (!text) {
+      if (s.next) { closeVoiceSession(); return; }
+      fail('\u0645\u0633\u0645\u0639\u062A\u0634 \u062D\u0627\u062C\u0629'); return;
+    }
     heardText = text;
-    var r = core.computeText(text);
+    var r = computeLive(text);
     if (r.ok) {
       expr = r.expression.replace(/\s+/g, '');
       justEvaluated = true;
+      lastValue = r.value;
       render();
       addHistory(pretty(expr), r.display);
-      bar('heard', '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
+      lastLine = '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display);
+      bar('heard', lastLine);
+      rearm();                          // the mic stays open for the next calculation
     } else {
       // stopped on an operator or on half a number, or plainly unparseable: never commit a
       // result that only looks plausible, and never let it into the history
@@ -406,6 +476,8 @@
       // the live preview may already have shown a number from the part he did say: put the
       // screen back where it was, so nothing looks like a finished total
       if (s.prev) { expr = s.prev.expr; justEvaluated = s.prev.justEvaluated; lastValue = s.prev.lastValue; render(); }
+      cont = false;                     // he has to correct this one: stop listening
+      lastLine = '';
       bar('error', (inc ? '\u0643\u0645\u0651\u0644 \u0627\u0644\u062D\u0633\u0628\u0629: ' : '\u0633\u0645\u0639\u062A: ') + text);
       openSheet(text);
     }
@@ -427,7 +499,7 @@
         if (live !== s.live) s.lastChangeAt = Date.now();
         if (live.length > (s.live || '').length) s.lastGrowAt = Date.now();
         s.live = live;
-        var r = core.computeText(live);
+        var r = computeLive(live);
         if (r.ok) {
           expr = r.expression.replace(/\s+/g, '');
           justEvaluated = true;
@@ -445,12 +517,20 @@
       clearTimers(s);
       if (session === s) session = null;
       dropFrame();
-      if (code === 'no-speech' && s.attempt === 0) { startVoice(1); return; }
+      if (code === 'no-speech') {
+        if (s.next) { closeVoiceSession(); return; }
+        if (s.attempt === 0) { startVoice(1); return; }
+        fail(errText(code)); return;
+      }
+      if (s.next) { micStopped(); return; }
       fail(errText(code));
-    } else if (d.t === 'end') {
-      finishSession(s, s.final);
     }
   });
+
+  window.addEventListener('online', function () { if (!session && voiceBar.dataset.state === 'idle') idleBar(); });
+  window.addEventListener('offline', function () { if (!session && voiceBar.dataset.state === 'idle') idleBar(); });
+
+  idleBar();   // offline? say so before he taps
 
   /* ---- correction editor ---- */
   function openSheet(text) {
@@ -462,16 +542,16 @@
   function closeSheet() { voiceSheet.hidden = true; }
 
   voiceMain.addEventListener('click', function () {
-    if (session) { stopVoice(); return; }
+    if (session) { stopVoice(); return; }          // a second tap ends the open session
+    if (!isOnline()) { bar('error', BAR_OFFLINE); return; }
+    cont = true;                                    // one tap opens it; the page keeps it open
     startVoice(0);
   });
   voiceCloseBtn.addEventListener('click', function () {
-    var s = session;
-    session = null;
-    if (s) clearTimers(s);
-    dropFrame();
+    cont = false;
     heardText = '';
-    bar('idle', '\u0642\u0648\u0644 \u0627\u0644\u062D\u0633\u0628\u0629 \u0628\u0627\u0644\u0635\u0648\u062A');
+    lastLine = '';
+    closeVoiceSession();
   });
   voiceEditBtn.addEventListener('click', function () { openSheet(heardText); });
 
@@ -766,9 +846,13 @@
         state: voiceBar.dataset.state,
         text: voiceText.textContent,
         session: !!session,
+        cont: cont,
         heard: heardText,
         frames: document.querySelectorAll('iframe').length
       };
+    },
+    feed: function (m) {
+      window.dispatchEvent(new MessageEvent('message', { data: Object.assign({ __sr: 1 }, m) }));
     },
     state: function () { return { expr: expr, shown: elResult.textContent, lastValue: lastValue }; },
     hasSR: !!SR
@@ -779,7 +863,8 @@
   var buildTag = document.getElementById('buildTag');
   if (buildTag) buildTag.textContent = BUILD;
 
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  var secureEnough = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  if ('serviceWorker' in navigator && secureEnough) {
     var hadController = !!navigator.serviceWorker.controller;
     var refreshed = false;
     window.addEventListener('load', function () {
