@@ -1,12 +1,33 @@
-/* Every deploy gets a new cache name, so the old cache is dropped on activate.
-   The page shell is always fetched from the network with cache:no-store, so a
-   phone that has the app on its home screen still picks up a new build. */
-var CACHE = 'calc-v8';
-var ASSETS = ['./', './index.html', './app.js?v=8', './parser.js?v=8', './manifest.webmanifest?v=8'];
+/* The app is a handful of static files with no server behind it, so it must open and
+   calculate with the network completely gone. Every deploy gets a new cache name, so the
+   previous build is dropped on activate.
+
+   - Navigation: the network is tried first (a new build is picked up as soon as it is
+     deployed), but only for 2.5s; after that, or if it fails, the cached page is served.
+   - Everything else: the cache answers instantly and the network refreshes it in the
+     background, so the second open is instant and offline is the same as online. */
+var VERSION = 'v9';
+var V = VERSION.replace(/^v/, '');
+var CACHE = 'calc-' + VERSION;
+var ASSETS = [
+  './',
+  './index.html',
+  './app.js?v=' + V,
+  './parser.js?v=' + V,
+  './manifest.webmanifest?v=' + V
+];
 
 self.addEventListener('install', function (e) {
-  self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(ASSETS); }).catch(function () {}));
+  e.waitUntil(
+    caches.open(CACHE).then(function (c) {
+      // one missing file must never leave the whole app uncached
+      return Promise.all(ASSETS.map(function (url) {
+        return fetch(new Request(url, { cache: 'reload' })).then(function (r) {
+          if (r && (r.ok || r.type === 'opaque')) return c.put(url, r);
+        }).catch(function () {});
+      }));
+    }).then(function () { return self.skipWaiting(); })
+  );
 });
 
 self.addEventListener('activate', function (e) {
@@ -17,22 +38,69 @@ self.addEventListener('activate', function (e) {
   );
 });
 
+function cached(request) {
+  return caches.open(CACHE).then(function (c) {
+    return c.match(request, { ignoreSearch: true });
+  });
+}
+
+function shell() {
+  return caches.open(CACHE).then(function (c) {
+    return c.match('./index.html', { ignoreSearch: true }).then(function (m) {
+      return m || c.match('./', { ignoreSearch: true });
+    });
+  });
+}
+
+function put(request, response) {
+  try {
+    var copy = response.clone();
+    caches.open(CACHE).then(function (c) { c.put(request, copy); }).catch(function () {});
+  } catch (e) {}
+}
+
 self.addEventListener('fetch', function (e) {
-  if (e.request.method !== 'GET') return;
-  var isNav = e.request.mode === 'navigate';
   var req = e.request;
-  if (isNav) {
-    try { req = new Request(e.request.url, { cache: 'no-store', credentials: 'same-origin' }); } catch (err) { req = e.request; }
-  }
-  e.respondWith(
-    fetch(req).then(function (r) {
-      var copy = r.clone();
-      caches.open(CACHE).then(function (c) { c.put(e.request, copy); }).catch(function () {});
-      return r;
-    }).catch(function () {
-      return caches.match(e.request).then(function (m) {
-        return m || caches.match('./index.html');
+  if (req.method !== 'GET') return;
+  var url;
+  try { url = new URL(req.url); } catch (err) { return; }
+  if (url.origin !== self.location.origin) return;
+
+  if (req.mode === 'navigate') {
+    var fresh;
+    try { fresh = new Request(req.url, { cache: 'no-store', credentials: 'same-origin' }); } catch (err) { fresh = req; }
+    e.respondWith(new Promise(function (resolve) {
+      var settled = false;
+      function fromCache() {
+        if (settled) return;
+        settled = true;
+        cached(req).then(function (m) { return m || shell(); }).then(function (m) {
+          resolve(m || Response.error());
+        });
+      }
+      var timer = setTimeout(fromCache, 2500);
+      fetch(fresh).then(function (r) {
+        if (settled) { put(req, r); return; }
+        settled = true;
+        clearTimeout(timer);
+        put(req, r);
+        resolve(r);
+      }).catch(function () {
+        clearTimeout(timer);
+        fromCache();
       });
+    }));
+    return;
+  }
+
+  e.respondWith(
+    cached(req).then(function (hit) {
+      var net = fetch(req).then(function (r) {
+        if (r && r.ok) put(req, r);
+        return r;
+      });
+      if (hit) { net.catch(function () {}); return hit; }
+      return net.catch(function () { return Response.error(); });
     })
   );
 });
