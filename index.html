@@ -209,13 +209,56 @@
     background: rgba(255,255,255,.08); color: rgba(255,255,255,.45);
     pointer-events: none; -webkit-user-select: none; user-select: none;
   }
+  .recent { display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; margin-bottom: 8px; overflow: hidden; pointer-events: none; }
+  .recent-row { display: flex; align-items: baseline; gap: 10px; direction: ltr; font-size: 13px; line-height: 1.55; color: rgba(255,255,255,.32); white-space: nowrap; }
+  .recent-expr { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+  .recent-res { flex: none; color: rgba(255,255,255,.5); font-weight: 500; }
+  .recent-row:last-child { color: rgba(255,255,255,.44); }
+  .recent-row:last-child .recent-res { color: rgba(255,255,255,.62); }
+  .toast {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 78px); z-index: 30;
+    background: rgba(255,255,255,.16); color: #fff; font-size: 13px;
+    padding: 8px 15px; border-radius: 15px; pointer-events: none;
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    opacity: 0; transition: opacity .18s ease;
+  }
+  .toast.on { opacity: 1; }
+
+  /* ---- الوضع الأفقي: الشاشة في ناحية واللوحة في ناحية، واللوحة بتتقاس بارتفاع الشاشة ---- */
+  @media (orientation: landscape) {
+    .app {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-areas: "top top" "disp keys" "voice voice";
+      gap: 6px 14px;
+      padding: calc(env(safe-area-inset-top, 0px) + 6px) calc(env(safe-area-inset-right, 0px) + 16px)
+               calc(env(safe-area-inset-bottom, 0px) + 6px) calc(env(safe-area-inset-left, 0px) + 16px);
+    }
+    .topbar { grid-area: top; height: 30px; }
+    .display { grid-area: disp; padding: 0 4px 2px 0; }
+    .keys {
+      grid-area: keys; align-self: center;
+      height: min(100%, 520px); width: auto; aspect-ratio: 4 / 5;
+      grid-template-rows: repeat(5, minmax(0, 1fr));
+    }
+    .key { aspect-ratio: auto; height: 100%; min-height: 0; }
+    .key.zero { aspect-ratio: auto; }
+    .voicebar { grid-area: voice; height: 44px; margin-top: 0; border-radius: 22px; }
+    .result { font-size: clamp(36px, 13vh, 66px); }
+    .expr { font-size: 15px; }
+    .recent { margin-bottom: 5px; }
+    .recent-row { font-size: 12px; line-height: 1.45; }
+    .toast { bottom: calc(env(safe-area-inset-bottom, 0px) + 60px); }
+  }
 </style>
 </head>
 <body>
 <div id="bg"></div>
 <div id="scrim"></div>
 
-<div class="ver" id="verBadge" aria-hidden="true">V.16</div>
+<div class="ver" id="verBadge" aria-hidden="true">V.17</div>
 
 <div class="app">
   <div class="topbar">
@@ -245,6 +288,7 @@
   </div>
 
   <div class="display">
+    <div class="recent" id="recent" aria-hidden="true"></div>
     <div class="expr" id="expr">0</div>
     <div class="result" id="result">0</div>
   </div>
@@ -339,9 +383,11 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v16</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v17</b></div>
   </div>
 </div>
+
+<div class="toast" id="toast" aria-live="polite"></div>
 
 <script>
 /* parser.js — Egyptian-Arabic spoken math -> expression, plus a safe expression evaluator.
@@ -787,7 +833,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v16';
+  var BUILD = 'v17';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1446,7 +1492,90 @@
     if (top && top.e === exprText && top.r === resultText && (Date.now() - top.t) < 4000) return;
     list.unshift({ e: exprText, r: resultText, t: Date.now() });
     saveHistory(list);
+    renderRecent();
   }
+
+  /* ---------------------------------------------------- آخر ٥ عمليات على الشاشة
+     بدل ما يفتح السجل عشان يشوف آخر حساباته، آخر ٥ ظاهرين تحت الناتج على طول. */
+  var recentEl = document.getElementById('recent');
+  function renderRecent() {
+    if (!recentEl) return;
+    var list = loadHistory().slice(0, 5).reverse();   // الأحدث يبقى الأقرب للناتج
+    recentEl.innerHTML = '';
+    for (var i = 0; i < list.length; i++) {
+      var row = document.createElement('div');
+      row.className = 'recent-row';
+      var ex = document.createElement('span');
+      ex.className = 'recent-expr';
+      ex.textContent = list[i].e;
+      var re = document.createElement('span');
+      re.className = 'recent-res';
+      re.textContent = list[i].r;
+      row.appendChild(ex);
+      row.appendChild(re);
+      recentEl.appendChild(row);
+    }
+  }
+
+  /* ------------------------------------------- دوسة طويلة على الشاشة = نسخ الناتج */
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+  function toast(msg) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('on'); }, 1400);
+  }
+
+  function legacyCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { ta.setSelectionRange(0, text.length); } catch (e) {}
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function copyResult() {
+    var text = (elResult.textContent || '').trim();
+    if (!text) return;
+    function ok() { toast('اتنسخ الناتج'); if (navigator.vibrate) navigator.vibrate(12); }
+    function bad() { if (legacyCopy(text)) ok(); else toast('مش قادر أنسخ'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(ok, bad);
+    } else {
+      bad();
+    }
+  }
+
+  (function longPress() {
+    var disp = document.querySelector('.display');
+    if (!disp) return;
+    disp.style.webkitTouchCallout = 'none';
+    var t = null, hit = false;
+    function down() { hit = false; clearTimeout(t); t = setTimeout(function () { hit = true; }, 480); }
+    function up(e) {
+      clearTimeout(t);
+      if (!hit) return;
+      hit = false;
+      if (e && e.cancelable) e.preventDefault();
+      copyResult();
+    }
+    disp.addEventListener('touchstart', down, { passive: true });
+    disp.addEventListener('touchend', up, { passive: false });
+    disp.addEventListener('touchcancel', function () { clearTimeout(t); hit = false; }, { passive: true });
+    disp.addEventListener('mousedown', down);
+    disp.addEventListener('mouseup', up);
+    disp.addEventListener('mouseleave', function () { clearTimeout(t); hit = false; });
+    disp.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  })();
 
   function two(n) { return n < 10 ? '0' + n : String(n); }
 
@@ -1512,6 +1641,7 @@
     if (window.confirm('\u062A\u0645\u0633\u062D \u0643\u0644 \u0627\u0644\u062D\u0633\u0627\u0628\u0627\u062A \u0627\u0644\u0645\u062D\u0641\u0648\u0638\u0629\u061F')) {
       saveHistory([]);
       renderHistory();
+      renderRecent();
     }
   });
 
@@ -1528,6 +1658,8 @@
       voiceApply.click();
     },
     openSheet: openSheet,
+    copyResult: copyResult,
+    recent: function () { return recentEl ? recentEl.textContent : null; },
     closeSheet: closeSheet,
     startVoice: startVoice,
     voice: function () {
@@ -1548,6 +1680,7 @@
   };
 
   render();
+  renderRecent();
 
   var buildTag = document.getElementById('buildTag');
   if (buildTag) buildTag.textContent = BUILD;
