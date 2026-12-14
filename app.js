@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var BUILD = 'v9';
+  var BUILD = 'v10';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -60,8 +60,11 @@
   function press(k) {
     if (k === 'AC') { expr = ''; justEvaluated = false; lastValue = null; render(); return; }
     if (k === 'BACK') {
+      // X: بيشيل آخر حرف اتكتب، ولو مفيش أي حاجة يشيل العملية كلها زي AC
       justEvaluated = false;
+      if (!expr) { lastValue = null; render(); return; }
       expr = expr.slice(0, -1);
+      if (!expr) lastValue = null;
       render();
       return;
     }
@@ -141,7 +144,8 @@
     render();
   }
 
-  var keys = document.querySelectorAll('.key');
+  // كل عنصر عليه data-k بيشتغل: أزرار اللوحة + زرار X اللي فوق
+  var keys = document.querySelectorAll('[data-k]');
   Array.prototype.forEach.call(keys, function (btn) {
     btn.addEventListener('click', function () { press(btn.dataset.k); });
   });
