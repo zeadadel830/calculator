@@ -6,7 +6,7 @@
      deployed), but only for 2.5s; after that, or if it fails, the cached page is served.
    - Everything else: the cache answers instantly and the network refreshes it in the
      background, so the second open is instant and offline is the same as online. */
-var VERSION = 'v11';
+var VERSION = 'v12';
 var V = VERSION.replace(/^v/, '');
 var CACHE = 'calc-' + VERSION;
 var ASSETS = [
@@ -65,6 +65,16 @@ self.addEventListener('fetch', function (e) {
   var url;
   try { url = new URL(req.url); } catch (err) { return; }
   if (url.origin !== self.location.origin) return;
+
+  // فحص النسخة الجديدة لازم يروح للنت على طول، مش للكاش
+  if (url.searchParams.has('__fresh')) {
+    e.respondWith(
+      fetch(new Request(req.url, { cache: 'no-store', credentials: 'same-origin' })).catch(function () {
+        return cached(req).then(function (m) { return m || Response.error(); });
+      })
+    );
+    return;
+  }
 
   if (req.mode === 'navigate') {
     var fresh;
