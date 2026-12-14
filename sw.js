@@ -6,7 +6,7 @@
      deployed), but only for 2.5s; after that, or if it fails, the cached page is served.
    - Everything else: the cache answers instantly and the network refreshes it in the
      background, so the second open is instant and offline is the same as online. */
-var VERSION = 'v9';
+var VERSION = 'v10';
 var V = VERSION.replace(/^v/, '');
 var CACHE = 'calc-' + VERSION;
 var ASSETS = [
