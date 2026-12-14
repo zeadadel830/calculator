@@ -60,9 +60,10 @@
   function press(k) {
     if (k === 'AC') { expr = ''; justEvaluated = false; lastValue = null; render(); return; }
     if (k === 'BACK') {
-      // X: بيشيل آخر حرف اتكتب، ولو مفيش أي حاجة يشيل العملية كلها زي AC
+      // X: بيشيل آخر حرف اتكتب (رقم أو علامة). لو مفيش حاجة مكتوبة، مش بيعمل حاجة —
+      // المسح الكامل شغلته AC.
+      if (!expr) return;
       justEvaluated = false;
-      if (!expr) { lastValue = null; render(); return; }
       expr = expr.slice(0, -1);
       if (!expr) lastValue = null;
       render();
