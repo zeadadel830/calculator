@@ -18,7 +18,7 @@
     --gap: clamp(9px, 2.7vw, 14px);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; margin: 0; background: #000; overscroll-behavior: none; }
+  html, body { height: 100%; margin: 0; background: #000; overscroll-behavior: none; overflow-x: hidden; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
     color: #fff;
@@ -215,7 +215,7 @@
 <div id="bg"></div>
 <div id="scrim"></div>
 
-<div class="ver" id="verBadge" aria-hidden="true">V.15</div>
+<div class="ver" id="verBadge" aria-hidden="true">V.16</div>
 
 <div class="app">
   <div class="topbar">
@@ -339,7 +339,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v15</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v16</b></div>
   </div>
 </div>
 
@@ -787,7 +787,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v15';
+  var BUILD = 'v16';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1085,7 +1085,10 @@
     dropFrame();
     var f = document.createElement('iframe');
     f.setAttribute('aria-hidden', 'true');
-    f.style.cssText = 'position:absolute;left:-9999px;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+    // position:fixed عند 0,0 — الإطار بره الشاشة بـleft:-9999px كان بيوسّع الصفحة
+    // على سفاري الآيفون (scrollWidth بيقفز) فالصفحة كانت بتتصغّر وتتزحلق. الإطار الثابت
+    // مش بيدخل في مساحة السكرول خالص، والمايك بيشتغل بنفس الطريقة بالظبط.
+    f.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
     document.body.appendChild(f);
     var doc = f.contentDocument || f.contentWindow.document;
     doc.open();
