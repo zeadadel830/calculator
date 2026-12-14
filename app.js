@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var BUILD = 'v10';
+  var BUILD = 'v11';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
