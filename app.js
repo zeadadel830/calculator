@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var BUILD = 'v11';
+  var BUILD = 'v12';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -869,6 +869,64 @@
   if (buildTag) buildTag.textContent = BUILD;
 
   var secureEnough = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+
+  /* ------------------------------------------------------- update chip
+     أخضر = انت على آخر نسخة على اللينك، أحمر = في نسخة أحدث. الضغط على الأحمر
+     بيجيب النسخة الجديدة ويعمل تحديث للصفحة. */
+  var updBtn = document.getElementById('btnUpdate');
+  var updState = 'unknown';
+
+  function paintUpdate(st) {
+    updState = st;
+    if (!updBtn) return;
+    if (st === 'update') {
+      updBtn.style.background = 'rgba(229,72,77,.92)';
+      updBtn.style.color = '#fff';
+      updBtn.setAttribute('aria-label', '\u0641\u064A \u0646\u0633\u062E\u0629 \u0623\u062D\u062F\u062B \u2014 \u062F\u0648\u0633 \u0644\u0644\u062A\u062D\u062F\u064A\u062B');
+    } else if (st === 'ok') {
+      updBtn.style.background = 'rgba(31,157,85,.92)';
+      updBtn.style.color = '#fff';
+      updBtn.setAttribute('aria-label', '\u0623\u0646\u062A \u0639\u0644\u0649 \u0622\u062E\u0631 \u0646\u0633\u062E\u0629');
+    } else {
+      updBtn.style.background = '';
+      updBtn.style.color = '';
+    }
+    updBtn.dataset.upd = st;
+  }
+
+  function checkUpdate() {
+    if (!updBtn || !window.fetch) return;
+    fetch('./index.html?__fresh=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { return r.text(); })
+      .then(function (t) {
+        var m = /buildTag">v(\d+)/.exec(t);
+        if (!m) { paintUpdate('unknown'); return; }
+        paintUpdate(('v' + m[1]) === BUILD ? 'ok' : 'update');
+      })
+      .catch(function () { paintUpdate('unknown'); });
+  }
+
+  if (updBtn) {
+    updBtn.addEventListener('click', function () {
+      updBtn.style.transform = 'rotate(180deg)';
+      setTimeout(function () { updBtn.style.transform = ''; }, 220);
+      if (updState === 'update') {
+        try {
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+            navigator.serviceWorker.getRegistration().then(function (reg) { if (reg) reg.update(); });
+          }
+        } catch (e) {}
+        setTimeout(function () { location.reload(); }, 160);
+        return;
+      }
+      checkUpdate();
+    });
+    setTimeout(checkUpdate, 900);
+    setInterval(checkUpdate, 180000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) checkUpdate(); });
+    window.addEventListener('online', checkUpdate);
+  }
+
   if ('serviceWorker' in navigator && secureEnough) {
     var hadController = !!navigator.serviceWorker.controller;
     var refreshed = false;
