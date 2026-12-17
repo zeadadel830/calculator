@@ -288,7 +288,7 @@
 <div id="bg"></div>
 <div id="scrim"></div>
 
-<div class="ver" id="verBadge" aria-hidden="true">V.20</div>
+<div class="ver" id="verBadge" aria-hidden="true">V.21</div>
 
 <div class="app">
   <div class="topbar">
@@ -430,7 +430,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v20</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v21</b></div>
   </div>
 </div>
 
@@ -896,7 +896,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v20';
+  var BUILD = 'v21';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1125,7 +1125,8 @@
   var lastLine = '';
   var STOP_GRACE = 400;        // بعد ما التسجيل يقف: فرصة أخيرة للكلام النهائي
   var START_DEADLINE = 2400;   // اتقبل بس المحرك مجاش
-  var SILENT_MS = 5500;        // المايك اتفتح ومفيش أي كلام — جلسة صامتة
+  var NO_SPEECH_CAP = 20000;   // المايك اتفتح ومفيش أي كلام خالص — سقف طويل
+  var NO_RESULT_CAP = 10000;   // بدأ يتكلم بس المحرك مرجّعش أي نتيجة
   var SETTLE_FINAL = 500;      // خلص كلامه (نتيجة نهائية): نقفل بعد نص ثانية
   var SETTLE_INTERIM = 2200;   // سكت وهو بيتكلم: نقفل بعد ثانيتين
   var SETTLE_SPEECHEND = 1200; // المحرك حس إن الكلام خلص
@@ -1134,11 +1135,11 @@
   var MIC_KEY = 'calc.mic';           // granted | denied
   var MODE_KEY = 'calc.voiceMode';    // long | short
   var micState = 'unknown';
-  var voiceMode = 'long';
+  var voiceMode = 'short';     // continuous = false — الجلسة تقفل لوحدها بعد الجملة
   try { micState = localStorage.getItem(MIC_KEY) || 'unknown'; } catch (e) {}
-  try { voiceMode = localStorage.getItem(MODE_KEY) || 'long'; } catch (e) {}
   var sessionCount = 0;
   var failCount = 0;
+  var diagSessions = [];       // آخر ٣ جلسات: عشان نعرف onresult بيتنادى ولا لأ
   var emptyStreak = 0;      // كام مرة ورا بعض التسجيل رجع فاضي
   var deniedShown = false;
 
@@ -1190,6 +1191,18 @@
     out.push('التعرف على الكلام: ' + (SR ? 'متاح' : 'مش موجود') + ' · اللغة: ' + LANG);
     out.push('إذن المايك: ' + ({ granted: 'متاح', denied: 'مرفوض', unknown: 'لسه متسألش' }[micState] || micState));
     out.push('وضع التسجيل: ' + voiceMode + ' · جلسات: ' + sessionCount + ' · فاشلة: ' + failCount);
+    if (diagSessions.length) {
+      out.push('--- الجلسات ---');
+      for (var j = 0; j < diagSessions.length; j++) {
+        var x = diagSessions[j];
+        out.push('#' + x.n + ' ' + x.mode +
+          ' · صوت:' + (x.audio ? 'أيوه' : 'لأ') +
+          ' · كلام:' + (x.speech ? 'أيوه' : 'لأ') +
+          ' · نتايج:' + (x.interim + x.final) + ' (نهائية ' + x.final + ')' +
+          ' · أول نتيجة:' + (x.first ? '+' + x.first + 'ms' : 'مفيش') +
+          ' · ' + x.err);
+      }
+    }
     out.push('--- آخر محاولة ---');
     if (!diagLog.length) out.push('(لسه محصلش حاجة)');
     for (var i = 0; i < diagLog.length; i++) {
@@ -1200,13 +1213,17 @@
 
   var DIAG_HINT = {
     denied: 'المايك مرفوض للموقع. رجّعه من: الإعدادات ← سفاري ← المايك ← اسمح، ولو فاتحها من الأيقونة: الإعدادات ← (اسم الأيقونة) ← المايك ← اسمح. بعد كده دوس «جرّب تاني».',
-    silent: 'الآيفون فتح المايك بس محرك الكلام مرجّعش أي كلمة. ده عيب معروف في iOS 27: أول تسجيل في التاب بيشتغل، واللي بعده بيسكت. الحل دلوقتي: اقفل التطبيق من مفتاح التابات (اسحب لتحت) وافتحه تاني، أو استخدم مايك الكيبورد في «اكتب الحسبة».',
+    silent: 'المايك اتفتح بس مفيش كلام وصل للمحرك. اتكلم على طول بعد ما تدوس، وتأكد إن «الإملاء» و«سيري» شغالين في الإعدادات. جرّب تاني، ولو نفس الحكاية استمرت ابعت الصورة دي.',
+    ios27: 'ده عيب معروف في iOS 27 نفسه: أول تسجيل في التاب بيشتغل واللي بعده بيسكت. الحل المؤقت: اقفل التطبيق من مفتاح التابات وافتحه تاني، أو استخدم مايك الكيبورد في «اكتب الحسبة».',
     generic: 'ابعت الصورة دي وأنا أعرف بالظبط وقف فين.'
   };
+  function iosMajor() { var v = iosVersion(); return v ? parseInt(v.split('.')[0], 10) : 0; }
 
   function showDiag(kind) {
     if (!diagSheet) return;
-    if (diagHint) diagHint.textContent = DIAG_HINT[kind] || DIAG_HINT.generic;
+    var txt = DIAG_HINT[kind] || DIAG_HINT.generic;
+    if (kind === 'silent' && iosMajor() >= 27) txt = DIAG_HINT.ios27;
+    if (diagHint) diagHint.textContent = txt;
     if (diagBody) diagBody.textContent = diagReport();
     diagSheet.hidden = false;
   }
@@ -1296,6 +1313,7 @@
     try { clearTimeout(s.tGrace); } catch (e) {}
     try { clearTimeout(s.tSettle); } catch (e) {}
     try { clearTimeout(s.tMax); } catch (e) {}
+    try { clearTimeout(s.tNoResult); } catch (e) {}
   }
 
   /* أول ما الحسبة تبقى كاملة، أو بعد سكوت، بنقفل المايك لوحدنا ونحسب */
@@ -1319,23 +1337,34 @@
   }
 
   /* المايك اتفتح من غير أي كلام: العلامة المميزة لعيب iOS 27 */
+  /* المايك اتفتح ومفيش أي كلام: بنستنى طويل (٢٠ ثانية) قبل ما نقفل — يمكن بدأ يتكلم
+     متأخر. ومش بنعمل abort طول ما هو بيتكلم. */
   function armSilence(s) {
     clearTimeout(s.tSilent);
     s.tSilent = setTimeout(function () {
       if (session !== s || s.done || s.speech) return;
       s.silent = true;
-      diag('silent-timeout');
-      try { s.rec.stop(); } catch (e) {}
-      // المرة الجاية نجرب الوضع القصير (continuous = false) — آيفون بيدعمه أكتر
-      if (voiceMode !== 'short') { voiceMode = 'short'; save(MODE_KEY, 'short'); }
-      setTimeout(function () { commit(s); }, STOP_GRACE);
-    }, SILENT_MS);
+      diag('no-speech-cap');
+      finishSession(s);
+    }, NO_SPEECH_CAP);
+  }
+
+  /* بدأ يتكلم بس المحرك مش راضي يرجّع نص: سقف ١٠ ثواني بعد أول صوت */
+  function armNoResult(s) {
+    clearTimeout(s.tNoResult);
+    s.tNoResult = setTimeout(function () {
+      if (session !== s || s.done || s.res.interim || s.res.final) return;
+      s.silent = true;
+      diag('no-result-cap');
+      finishSession(s);
+    }, NO_RESULT_CAP);
   }
 
   function beginRecognition() {
     var s = {
       final: '', interim: '', live: '', started: false, audio: false, speech: false,
       done: false, error: '', silent: false, rec: null,
+      t0: nowMs(), res: { first: 0, interim: 0, final: 0 },
       prev: { expr: expr, justEvaluated: justEvaluated, lastValue: lastValue }
     };
     var rec;
@@ -1344,7 +1373,7 @@
     sessionCount++;
     s.rec = rec;
     rec.lang = LANG;
-    rec.continuous = (voiceMode !== 'short');
+    rec.continuous = false;   // سفاري بيثبت على الوضع القصير: الجلسة تقفل لوحدها بعد الجملة
     rec.interimResults = true;
     rec.maxAlternatives = 1;
     diag('start', 'continuous=' + rec.continuous + ' lang=' + LANG);
@@ -1352,7 +1381,7 @@
     rec.onstart = function () { s.started = true; clearTimeout(s.tStart); diag('start'); };
     rec.onaudiostart = function () { s.audio = true; diag('audiostart'); armSilence(s); };
     rec.onsoundstart = function () { s.sound = true; diag('soundstart'); };
-    rec.onspeechstart = function () { s.speech = true; clearTimeout(s.tSilent); diag('speechstart'); };
+    rec.onspeechstart = function () { s.speech = true; clearTimeout(s.tSilent); diag('speechstart'); armNoResult(s); };
     rec.onspeechend = function () { diag('speechend'); armSettle(s, SETTLE_SPEECHEND); };
     rec.onnomatch = function () { diag('nomatch'); };
     rec.onresult = function (ev) {
@@ -1364,6 +1393,9 @@
       }
       if (fin) s.final = (s.final + ' ' + fin).replace(/\s+/g, ' ').trim();
       if (int) s.interim = int.trim();
+      if (!s.res.first && (fin || int)) s.res.first = Math.round(nowMs() - s.t0);
+      if (fin) s.res.final++;
+      if (int) s.res.interim++;
       var live = (s.final + ' ' + s.interim).replace(/\s+/g, ' ').trim();
       diag('result', (fin ? 'final' : 'interim') + ':' + live.slice(0, 40));
       if (!live) return;
@@ -1464,6 +1496,13 @@
     clearTimers(s);
     var text = ((s.final || '') + ' ' + (s.interim || '')).replace(/\s+/g, ' ').trim() || (s.live || '').trim();
     if (session === s) session = null;
+    diagSessions.push({
+      n: sessionCount, mode: (s.rec && s.rec.continuous) ? 'long' : 'short',
+      audio: !!s.audio, speech: !!s.speech,
+      interim: s.res.interim, final: s.res.final, first: s.res.first,
+      err: s.error || (text ? 'تمام' : 'فاضي')
+    });
+    if (diagSessions.length > 3) diagSessions.shift();
     stopEngine(s);
     if (!text) {
       failCount++;
