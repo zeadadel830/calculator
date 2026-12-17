@@ -288,7 +288,7 @@
 <div id="bg"></div>
 <div id="scrim"></div>
 
-<div class="ver" id="verBadge" aria-hidden="true">V.19</div>
+<div class="ver" id="verBadge" aria-hidden="true">V.20</div>
 
 <div class="app">
   <div class="topbar">
@@ -430,7 +430,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v19</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v20</b></div>
   </div>
 </div>
 
@@ -896,7 +896,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v19';
+  var BUILD = 'v20';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1126,6 +1126,10 @@
   var STOP_GRACE = 400;        // بعد ما التسجيل يقف: فرصة أخيرة للكلام النهائي
   var START_DEADLINE = 2400;   // اتقبل بس المحرك مجاش
   var SILENT_MS = 5500;        // المايك اتفتح ومفيش أي كلام — جلسة صامتة
+  var SETTLE_FINAL = 500;      // خلص كلامه (نتيجة نهائية): نقفل بعد نص ثانية
+  var SETTLE_INTERIM = 2200;   // سكت وهو بيتكلم: نقفل بعد ثانيتين
+  var SETTLE_SPEECHEND = 1200; // المحرك حس إن الكلام خلص
+  var MAX_SESSION_MS = 30000;  // سقف أمان: مفيش جلسة تفضل مفتوحة أكتر من كده
 
   var MIC_KEY = 'calc.mic';           // granted | denied
   var MODE_KEY = 'calc.voiceMode';    // long | short
@@ -1271,15 +1275,41 @@
     bar('idle', isOnline() ? BAR_IDLE : BAR_OFFLINE);
   }
 
+  /* قفل المايك بجد: stop الأول (بيخلّي آخر كلام يتبعت)، وبعد نص ثانية abort بيفصل
+     الالتقاط فعلًا — على آيفون الـstop لوحده ساعات بيسيب المايك شغال. */
   function stopEngine(s) {
     if (!s || !s.rec) return;
-    try { s.rec.onend = null; s.rec.onerror = null; s.rec.onresult = null; s.rec.abort(); } catch (e) {}
+    var rec = s.rec;
+    try { rec.stop(); } catch (e) {}
+    setTimeout(function () {
+      try {
+        rec.onresult = null; rec.onerror = null; rec.onend = null;
+        rec.onaudiostart = null; rec.onspeechstart = null; rec.onspeechend = null; rec.onsoundstart = null;
+        rec.abort();
+      } catch (e) {}
+    }, 450);
   }
 
   function clearTimers(s) {
     try { clearTimeout(s.tStart); } catch (e) {}
     try { clearTimeout(s.tSilent); } catch (e) {}
     try { clearTimeout(s.tGrace); } catch (e) {}
+    try { clearTimeout(s.tSettle); } catch (e) {}
+    try { clearTimeout(s.tMax); } catch (e) {}
+  }
+
+  /* أول ما الحسبة تبقى كاملة، أو بعد سكوت، بنقفل المايك لوحدنا ونحسب */
+  function armSettle(s, ms) {
+    clearTimeout(s.tSettle);
+    s.tSettle = setTimeout(function () {
+      if (session !== s || s.done) return;
+      finishSession(s);
+    }, ms);
+  }
+  function finishSession(s) {
+    if (!s || s.done) return;
+    diag('auto-stop');
+    commit(s);          // commit بيقفل المحرك بنفسه
   }
 
   function fail(why, kind) {
@@ -1323,7 +1353,7 @@
     rec.onaudiostart = function () { s.audio = true; diag('audiostart'); armSilence(s); };
     rec.onsoundstart = function () { s.sound = true; diag('soundstart'); };
     rec.onspeechstart = function () { s.speech = true; clearTimeout(s.tSilent); diag('speechstart'); };
-    rec.onspeechend = function () { diag('speechend'); };
+    rec.onspeechend = function () { diag('speechend'); armSettle(s, SETTLE_SPEECHEND); };
     rec.onnomatch = function () { diag('nomatch'); };
     rec.onresult = function (ev) {
       var fin = '', int = '';
@@ -1345,6 +1375,10 @@
         render();
         bar('listening', 'بتسمعك… ' + (r2.expression === String(r2.display) ? r2.display : pretty(r2.expression) + ' = ' + r2.display));
       }
+      // النتيجة ظهرت: نقفل المايك. لو الجملة فيها عملية حسابية (خلص الحسبة) بنقفل
+      // بسرعة؛ لو رقم لوحده يمكن لسه بيكمل، فبنسيبه شوية.
+      var hasOp = /[+\-\u00D7\u00F7%]/.test(r2.ok ? r2.expression : live);
+      armSettle(s, (fin && hasOp) ? SETTLE_FINAL : SETTLE_INTERIM);
     };
     rec.onerror = function (e) {
       s.error = (e && e.error) || 'unknown';
@@ -1367,6 +1401,11 @@
       session = null;
       fail('المايك مش بيبدأ — دوس تاني', 'generic');
     }, START_DEADLINE);
+    s.tMax = setTimeout(function () {
+      if (session !== s || s.done) return;
+      diag('max-session');
+      finishSession(s);
+    }, MAX_SESSION_MS);
   }
 
   /* الإذن: مرة واحدة، جوه الضغطة، وبعدها محفوظ */
@@ -1464,7 +1503,8 @@
       lastValue = r.value;
       render();
       addHistory(pretty(expr), r.display);
-      lastLine = 'سمعت: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display);
+      // الحسبة نفسها ظاهرة على الشاشة فوق، فالشريط محتاج الناتج بس
+      lastLine = 'سمعت: ' + r.display;
       bar('heard', lastLine);
       return;
     }
@@ -1495,7 +1535,10 @@
     startVoice();                           // first tap: start recording
   });
   voiceCloseBtn.addEventListener('click', function () {
-    if (session) { stopEngine(session); session = null; }
+    var s = session;
+    session = null;
+    if (s) { s.done = true; clearTimers(s); stopEngine(s); }
+    diag('close-tap');
     heardText = '';
     lastLine = '';
     idleBar();
@@ -1534,7 +1577,7 @@
     closeSheet();
     render();
     if (e.ok) addHistory(pretty(expr), core.formatNumber(e.value));
-    bar('heard', '\u0633\u0645\u0639\u062A: ' + (r.expression === String(r.display) ? r.display : pretty(r.expression) + ' = ' + r.display));
+    bar('heard', 'سمعت: ' + core.formatNumber(e.value));
   });
 
   /* --------------------------------------------------------------- backdrop */
