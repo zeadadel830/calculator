@@ -290,7 +290,7 @@
 <div id="bg"></div>
 <div id="scrim"></div>
 
-<div class="ver" id="verBadge" aria-hidden="true">V.22</div>
+<div class="ver" id="verBadge" aria-hidden="true">V.23</div>
 
 <div class="app">
   <div class="topbar">
@@ -409,6 +409,7 @@
     </div>
     <textarea class="heard" id="heard" rows="4" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" placeholder="مثال: مية وخمسين ناقص عشرين" spellcheck="false"></textarea>
     <div class="voice-hint kb-hint">دوس على المايك اللي في الكيبورد واتكلم</div>
+    <button class="linkbtn" id="voiceTryMic" type="button">أو جرّب مايك التطبيق</button>
     <div class="parsed">
       <span class="parsed-lbl">الحسبة</span>
       <span class="parsed-expr" id="parsedExpr">—</span>
@@ -418,7 +419,6 @@
       <button class="btn-ghost" id="voiceCancel2" type="button">إلغاء</button>
       <button class="btn-primary" id="voiceApply" type="button">احسب</button>
     </div>
-    <button class="linkbtn" id="voiceTryMic" type="button">أو جرّب مايك التطبيق</button>
   </div>
 </div>
 
@@ -433,7 +433,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v22</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v23</b></div>
   </div>
 </div>
 
@@ -899,7 +899,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v22';
+  var BUILD = 'v23';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
