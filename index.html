@@ -404,12 +404,12 @@
 <div class="sheet" id="voiceSheet" hidden>
   <div class="sheet-card">
     <div class="sheet-head">
-      <span class="sheet-title">اتكلم أو اكتب الحسبة</span>
+      <span class="sheet-title">عدّل الحسبة</span>
       <button class="sheet-x" id="voiceCancel" type="button" aria-label="إلغاء">✕</button>
     </div>
     <textarea class="heard" id="heard" rows="4" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" placeholder="مثال: مية وخمسين ناقص عشرين" spellcheck="false"></textarea>
-    <div class="voice-hint kb-hint">دوس على المايك اللي في الكيبورد واتكلم</div>
-    <button class="linkbtn" id="voiceTryMic" type="button">أو جرّب مايك التطبيق</button>
+    <div class="voice-hint">عدّل الكلام اللي اتسمع، أو اكتب الحسبة بنفسك.</div>
+    <button class="linkbtn" id="voiceTryMic" type="button">سجّل تاني بمايك التطبيق</button>
     <div class="parsed">
       <span class="parsed-lbl">الحسبة</span>
       <span class="parsed-expr" id="parsedExpr">—</span>
@@ -433,7 +433,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v23</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v24</b></div>
   </div>
 </div>
 
@@ -441,7 +441,7 @@
 <div class="sheet" id="diagSheet" hidden>
   <div class="sheet-card">
     <div class="sheet-head">
-      <span class="sheet-title">التشخيص</span>
+      <span class="sheet-title" id="diagTitle">التشخيص</span>
       <button class="sheet-x" id="diagClose" type="button" aria-label="إغلاق">✕</button>
     </div>
     <div class="voice-warn" id="diagHint"></div>
@@ -899,7 +899,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v23';
+  var BUILD = 'v24';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1217,7 +1217,7 @@
   }
 
   var DIAG_HINT = {
-    denied: 'المايك مرفوض للموقع. رجّعه من: الإعدادات ← سفاري ← المايك ← اسمح، ولو فاتحها من الأيقونة: الإعدادات ← (اسم الأيقونة) ← المايك ← اسمح. بعد كده دوس «جرّب تاني».',
+    denied: 'إذن المايك مقفول. افتح الإعدادات ← سفاري (في iOS ١٨ وفوق: التطبيقات ← سفاري) ← المايكروفون ← اسمح. ولو التطبيق على الشاشة الرئيسية: الإعدادات ← حاسبة ← المايكروفون ← اسمح. وبعد كده ارجع هنا ودوس «جرّب تاني».',
     silent: 'المايك اتفتح بس مفيش كلام وصل للمحرك. اتكلم على طول بعد ما تدوس، وتأكد إن «الإملاء» و«سيري» شغالين في الإعدادات. جرّب تاني، ولو نفس الحكاية استمرت ابعت الصورة دي.',
     ios27: 'ده عيب معروف في iOS 27 نفسه: أول تسجيل في التاب بيشتغل واللي بعده بيسكت. الحل المؤقت: اقفل التطبيق من مفتاح التابات وافتحه تاني، أو استخدم مايك الكيبورد في «اكتب الحسبة».',
     generic: 'ابعت الصورة دي وأنا أعرف بالظبط وقف فين.'
@@ -1228,8 +1228,13 @@
     if (!diagSheet) return;
     var txt = DIAG_HINT[kind] || DIAG_HINT.generic;
     if (kind === 'silent' && iosMajor() >= 27) txt = DIAG_HINT.ios27;
+    var diagTitle = document.getElementById('diagTitle');
+    if (diagTitle) diagTitle.textContent = (kind === 'denied') ? 'إذن المايك' : 'التشخيص';
     if (diagHint) diagHint.textContent = txt;
-    if (diagBody) diagBody.textContent = diagReport();
+    if (diagBody) {
+      diagBody.textContent = diagReport();
+      diagBody.style.display = (kind === 'denied') ? 'none' : '';   // رسالة الإذن تبقى بسيطة
+    }
     diagSheet.hidden = false;
   }
 
@@ -1445,17 +1450,45 @@
     }, MAX_SESSION_MS);
   }
 
-  /* الإذن: مرة واحدة، جوه الضغطة، وبعدها محفوظ */
+  /* الإذن: مرة واحدة بس. أول ضغطة بتطلب الإذن جوه اللمسة نفسها، وبعد كده بنفتكره
+     (وبنسأل سفاري نفسه لو بيدعم السؤال)، فالضغطات اللي بعدها بتبدأ على طول.
+     الـstream بيتقفل بعد التأكيد — مبنسبهوش مفتوح عشان نقطة المايك في الآيفون
+     تفضل مطافية، ولما محرك الكلام يبقى حر ياخد المايك. */
+  var micAsk = null;
+  function askMicOnce() {
+    if (micAsk) return micAsk;
+    micAsk = navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      diag('gum:ok');
+      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+      micState = 'granted';
+      save(MIC_KEY, 'granted');
+      return 'granted';
+    }).catch(function (err) {
+      var name = (err && err.name) || 'unknown';
+      diag('gum:err', name);
+      micAsk = null;   // نقدر نطلب تاني بعد ما يظبط الإعدادات
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        micState = 'denied';
+        save(MIC_KEY, 'denied');
+        return 'denied';
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'nodevice';
+      return 'error';
+    });
+    return micAsk;
+  }
+
+  function micDenied() {
+    bar('error', 'المايك مقفول — من الإعدادات', 'denied');
+    if (!deniedShown) { deniedShown = true; showDiag('denied'); }
+  }
+
   function startVoice() {
     if (session) return;
     if (VOICE_ENDPOINT) { startRecording(); return; }   // مسار الرفع — شغال بس لو الـendpoint متظبط
     if (!SR) { diag('unsupported'); fail('المتصفح ده مش بيدعم التسجيل', 'generic'); return; }
     if (!isOnline()) { diag('offline'); bar('error', BAR_OFFLINE); return; }
-    if (micState === 'denied') {
-      bar('error', 'الإذن مرفوض', 'denied');
-      if (!deniedShown) { deniedShown = true; showDiag('denied'); }
-      return;
-    }
+    if (micState === 'denied') { micDenied(); return; }
     diagLog = [];
     diag('tap', 'mode=' + voiceMode + ' mic=' + micState);
     if (micState === 'granted' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1463,28 +1496,26 @@
       return;
     }
     diag('gum:ask');
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-      diag('gum:ok');
-      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
-      micState = 'granted';
-      save(MIC_KEY, 'granted');
-      setTimeout(beginRecognition, 120);
-    }).catch(function (err) {
-      var name = (err && err.name) || 'unknown';
-      diag('gum:err', name);
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-        micState = 'denied';
-        save(MIC_KEY, 'denied');
-        deniedShown = true;
-        bar('error', 'الإذن مرفوض', 'denied');
-        showDiag('denied');
-      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-        fail('مفيش مايك في الجهاز', 'generic');
-      } else {
-        fail('المايك مش راضي يفتح', 'generic');
-      }
+    askMicOnce().then(function (r) {
+      if (r === 'granted') { beginRecognition(); return; }
+      if (r === 'denied') { micDenied(); return; }
+      if (r === 'nodevice') { fail('مفيش مايك في الجهاز', 'generic'); return; }
+      fail('المايك مش راضي يفتح', 'generic');
     });
   }
+
+  /* لو سفاري بيرد على سؤال الإذن، بنقراه عند الفتح: كده لو الإذن اتظبط من
+     الإعدادات التطبيق يبقى عارفه من غير ما يسأل تاني. */
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'microphone' }).then(function (st) {
+        var stt = (st && st.state) || '';
+        diag('perm', stt);
+        if (stt === 'granted') { micState = 'granted'; save(MIC_KEY, 'granted'); }
+        else if (stt === 'denied') { micState = 'denied'; save(MIC_KEY, 'denied'); }
+      }).catch(function () {});
+    }
+  } catch (e) {}
 
   /* ================= مسار الرفع للسيرفر — جاهز ومش متوصّل =================
      لو حبينا نستخدم سيرفر وسيط (Apps Script / أي حاجة) بيسجّل الصوت ويرجّع نص:
@@ -1714,18 +1745,18 @@
     voiceSheet.hidden = false;
     heardEl.value = text || '';
     updateParsed();
-    try { heardEl.focus(); } catch (e) {}
-    // سفاري ساعات بيحتاج لمسة تانية بعد ما الورقة تظهر عشان الكيبورد يطلع
-    setTimeout(function () { try { if (!voiceSheet.hidden) heardEl.focus(); } catch (e) {} }, 60);
+    // مبنفتحش الكيبورد لوحدنا: الورقة بقت للمراجعة، والمايك هو الطريق الأساسي
   }
   function closeSheet() { voiceSheet.hidden = true; }
   var closeVoice = closeSheet;
 
-  /* الزرار بيفتح خانة الكتابة والكيبورد على طول — من غير أي إذن مايك.
-     مايك الكيبورد بتاع آبل هو اللي بيتكلم، والنص بيتنفذ لوحده. */
+  /* الزرار بيسجّل على طول بمايك التطبيق: لمسة تبدأ، ولمسة تانية توقف وتحسب.
+     مفيش كيبورد ولا ورقة بتتفتح لوحدها. ورقة التعديل بقت للمراجعة بس —
+     بتفتح لما الكلام اللي اتسمع ناقص أو مش مفهوم، أو من زرار «تعديل». */
   voiceMain.addEventListener('click', function () {
     if (session) { stopVoice(); return; }
-    openSheet('');
+    if (!SR) { openSheet(''); return; }   // مفيش محرك كلام: نرجع للكتابة
+    startVoice();
   });
   document.getElementById('voiceTryMic').addEventListener('click', function () {
     closeSheet();
