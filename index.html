@@ -437,7 +437,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v26</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v27</b></div>
   </div>
 </div>
 
@@ -452,6 +452,7 @@
     <pre class="diag-pre" id="diagBody"></pre>
     <div class="sheet-actions">
       <button class="btn-ghost" id="diagType" type="button">اكتب الحسبة</button>
+      <button class="btn-ghost" id="diagProbe" type="button">اختبار المحرك</button>
       <button class="btn-primary" id="diagRetry" type="button">جرّب تاني</button>
     </div>
   </div>
@@ -943,7 +944,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v26';
+  var BUILD = 'v27';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1191,6 +1192,7 @@
   var diagSessions = [];       // آخر ٣ جلسات: عشان نعرف onresult بيتنادى ولا لأ
   var emptyStreak = 0;      // كام مرة ورا بعض التسجيل رجع فاضي
   var deniedShown = false;
+  var lastVoiceMs = 0;      // آخر قياس: من وقف التسجيل لحد النتيجة
 
   function save(key, val) { try { localStorage.setItem(key, val); } catch (e) {} }
 
@@ -1582,8 +1584,15 @@
     return '';
   }
 
+  /* إعدادات المايك لمسار السيرفر: قناة واحدة ١٦ كيلو، وopus خفيف — عشان الرفع
+     على نت الموبايل يبقى صغير وسريع (٥ ثواني كلام ≈ ١٥ كيلو بايت). */
+  var REC_CONSTRAINTS = {
+    audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+  };
+  var REC_BITRATE = 24000;
+
   function startRecording() {
-    var s = { mode: 'rec', done: false, chunks: [], mime: '', started: 0, loud: false,
+    var s = { mode: 'rec', done: false, chunks: [], mime: '', started: 0, stopped: 0, loud: false,
               stream: null, mr: null, ac: null };
     session = s;
     diagLog = [];
@@ -1594,18 +1603,21 @@
       fail('التسجيل مش متاح في المتصفح', 'generic');
       return;
     }
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    navigator.mediaDevices.getUserMedia(REC_CONSTRAINTS).then(function (stream) {
       s.stream = stream;
       var mime = pickMime();
       var mr;
-      try { mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); }
+      var opts = {};
+      if (mime) opts.mimeType = mime;
+      opts.audioBitsPerSecond = REC_BITRATE;
+      try { mr = new MediaRecorder(stream, opts); }
       catch (e) { diag('rec:new-err', e && e.name); stopTracks(s); session = null; fail('مش قادر أفتح التسجيل', 'generic'); return; }
       s.mr = mr;
       s.mime = mr.mimeType || mime || 'audio/*';
       diag('rec:start', s.mime);
       mr.ondataavailable = function (e) { if (e.data && e.data.size) s.chunks.push(e.data); };
       mr.onstop = function () { finishRecording(s); };
-      mr.start();
+      mr.start(1000);   // chunks كل ثانية — عشان الـstop مايستناش تحويل طويل
       s.started = nowMs();
       s.tMax = setTimeout(function () { stopRecording(s); }, REC_MAX_MS);
       watchSilence(s, stream);
@@ -1660,6 +1672,7 @@
 
   function stopRecording(s) {
     if (!s || s.done || !s.mr) return;
+    s.stopped = nowMs();
     clearTimeout(s.tMax);
     try { if (s.mr.state !== 'inactive') s.mr.stop(); } catch (e) { finishRecording(s); }
   }
@@ -1674,32 +1687,59 @@
     diag('rec:stop', s.mime + ' ' + blob.size + 'B ' + secs + 's');
     if (!s.loud) { bar('error', 'مسجلتش صوت — دوس تاني'); return; }
     if (!blob.size) { bar('error', 'مسجلتش صوت — دوس تاني'); return; }
-    uploadVoice(blob, s.mime);
+    uploadVoice(blob, s.mime, s.stopped || nowMs());
   }
 
-  function uploadVoice(blob, mime) {
-    bar('thinking', 'بتفهم…');
-    var fd = new FormData();
-    var ext = /mp4/.test(mime) ? 'm4a' : (/ogg/.test(mime) ? 'ogg' : 'webm');
-    fd.append('audio', blob, 'voice.' + ext);
-    fd.append('lang', LANG);
+  function uploadVoice(blob, mime, stoppedAt) {
+    var t0 = stoppedAt || nowMs();
+    bar('thinking', 'بفرّغ…');
     var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var started = nowMs();
     var to = setTimeout(function () { if (ctl) { try { ctl.abort(); } catch (e) {} } }, UPLOAD_TIMEOUT);
-    fetch(VOICE_ENDPOINT, { method: 'POST', body: fd, signal: ctl ? ctl.signal : undefined })
+    /* بنبعت JSON بـ base64 وContent-Type نصي: ده بيعدي من غير preflight،
+       وApps Script بيقراه من e.postData.contents على طول. */
+    readBase64(blob).then(function (b64) {
+      return fetch(VOICE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ audio: b64, mime: (mime || 'audio/webm').split(';')[0], full: mime, lang: LANG }),
+        signal: ctl ? ctl.signal : undefined
+      });
+    })
       .then(function (r) { return r.json(); })
       .then(function (j) {
         clearTimeout(to);
         var text = (j && (j.text || j.transcript || j.result)) || '';
-        diag('upload:ok', Math.round(nowMs() - started) + 'ms');
+        var total = Math.round(nowMs() - t0);
+        diag('upload:ok', Math.round(nowMs() - started) + 'ms · stop→text ' + total + 'ms');
+        lastVoiceMs = total;
         if (!text) { bar('error', 'مفيش كلام في التسجيل — دوس تاني'); return; }
         showSpoken(String(text), null);
+        // الرقم اللي زياد طلبه: من وقف التسجيل لحد ما الحسبة ظهرت
+        if (voiceBar.dataset.state === 'heard' || voiceBar.dataset.state === 'error') {
+          voiceText.textContent = voiceText.textContent + ' · ' + (total / 1000).toFixed(1) + 'ث';
+        }
       })
       .catch(function (err) {
         clearTimeout(to);
         diag('upload:err', (err && err.name) || 'err');
         bar('error', 'السيرفر مردش — دوس تاني');
       });
+  }
+
+  function readBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var fr = new FileReader();
+        fr.onload = function () {
+          var s = String(fr.result || '');
+          var i = s.indexOf(',');
+          resolve(i >= 0 ? s.slice(i + 1) : s);
+        };
+        fr.onerror = function () { reject(new Error('read')); };
+        fr.readAsDataURL(blob);
+      } catch (e) { reject(e); }
+    });
   }
 
   /* وقف فوري: بنحسب بالكلام اللي اتسمع لحد دلوقتي */
@@ -1764,6 +1804,13 @@
         return;
       }
       // المايك اتفتح، وعدّى وقت من غير كلام، أو مرتين ورا بعض رجعوا فاضيين = محرك الكلام ساكت
+      if (VOICE_ENDPOINT && (s.silent || (s.audio && !s.speech) || !text)) {
+        // المحرك سكت ومفيش نتيجة: بنحوّل على تسجيل + تفريغ على السيرفر من غير ما نسأله
+        diag('fallback:rec');
+        bar('listening', 'هسجّل وأفرّغ على السيرفر… دوس لما تخلص');
+        setTimeout(startRecording, 150);
+        return;
+      }
       if (s.silent || (s.audio && !s.speech)) {
         // المحرك فتح المايك ومجابش أي كلام — ده بيحصل كتير في آيفون لما الصفحة
         // متضافة على الشاشة الرئيسية. مش بنسيب الشريط عالق على «بتسمعك».
@@ -1844,6 +1891,74 @@
   });
   document.getElementById('diagClose').addEventListener('click', function () { diagSheet.hidden = true; });
   diagSheet.addEventListener('click', function (e) { if (e.target === diagSheet) diagSheet.hidden = true; });
+  /* ---- اختبار المحرك: بنجرّب ٤ إعدادات ورا بعض ونقول أنهي واحدة رجّعت كلام ----
+     الهدف: نعرف من موبايله هو (مش من تقديرات) إذا كان فيه إعداد بيشتغل على iOS. */
+  var PROBE = [
+    { name: 'ar-EG قصير', lang: 'ar-EG', continuous: false },
+    { name: 'ar-EG طويل', lang: 'ar-EG', continuous: true },
+    { name: 'ar قصير', lang: 'ar', continuous: false },
+    { name: 'en-US (اختبار)', lang: 'en-US', continuous: false }
+  ];
+  var probing = false;
+
+  function probeOne(cfg, capMs) {
+    return new Promise(function (resolve) {
+      var got = '', done = false, rec;
+      function finish(err) {
+        if (done) return;
+        done = true;
+        try { rec.onresult = null; rec.onerror = null; rec.onend = null; } catch (e) {}
+        try { rec.stop(); } catch (e) {}
+        setTimeout(function () { try { rec.abort(); } catch (e) {} }, 250);
+        resolve({ cfg: cfg, text: got, err: err || '' });
+      }
+      try { rec = new SR(); } catch (e) { resolve({ cfg: cfg, text: '', err: 'new' }); return; }
+      rec.lang = cfg.lang;
+      rec.continuous = !!cfg.continuous;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.onresult = function (ev) {
+        var t = '';
+        for (var i = ev.resultIndex; i < ev.results.length; i++) t += ev.results[i][0].transcript + ' ';
+        if (t.trim()) got = (got + ' ' + t).replace(/\s+/g, ' ').trim();
+      };
+      rec.onerror = function (e) { finish((e && e.error) || 'error'); };
+      rec.onend = function () { finish('end'); };
+      try { rec.start(); } catch (e) { resolve({ cfg: cfg, text: '', err: 'start' }); return; }
+      setTimeout(function () { finish('cap'); }, capMs);
+    });
+  }
+
+  function runProbe() {
+    if (probing) return;
+    if (!SR) { diagHint.textContent = 'المتصفح ده مش فيه محرك كلام.'; return; }
+    if (micState === 'denied') { micDenied(); return; }
+    probing = true;
+    var lines = ['هيتسأل ٤ مرات ورا بعض — قول «مية وخمسين» في كل مرة:', ''];
+    diagHint.textContent = 'اختبار المحرك شغال… اتكلم في كل مرة.';
+    diagBody.style.display = '';
+    diagBody.textContent = lines.join('\n');
+    var i = 0;
+    function next() {
+      if (i >= PROBE.length) {
+        probing = false;
+        diagHint.textContent = 'خلص الاختبار. ابعت الصورة دي.';
+        return;
+      }
+      var cfg = PROBE[i++];
+      diagBody.textContent = lines.concat(['▶ ' + cfg.name + ' …']).join('\n');
+      probeOne(cfg, 4500).then(function (r) {
+        lines.push(r.cfg.name + ': ' + (r.text ? '«' + r.text + '»' : 'مفيش كلام') + (r.err ? ' [' + r.err + ']' : ''));
+        diagBody.textContent = lines.join('\n');
+        setTimeout(next, 250);
+      });
+    }
+    next();
+  }
+
+  var diagProbeBtn = document.getElementById('diagProbe');
+  if (diagProbeBtn) diagProbeBtn.addEventListener('click', runProbe);
+
   document.getElementById('diagRetry').addEventListener('click', function () {
     diagSheet.hidden = true;
     if (micState === 'denied') { micState = 'unknown'; save(MIC_KEY, ''); deniedShown = false; }
