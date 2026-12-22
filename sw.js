@@ -6,7 +6,7 @@
    - ?__fresh بيتخطى الكاش خالص، عشان زرار التحديث يجيب النسخة الجديدة على طول.
    - لو مفيش نسخة محفوظة، بنستخدم رد الشبكة ونحفظه.
    - مش بنختلق رد: لو مفيش كاش ومفيش نت، المتصفح بيوري صفحته هو — مش شاشة فاضية. */
-var VERSION = 'v24';
+var VERSION = 'v25';
 var CACHE = 'calc-' + VERSION;
 var PAGE = './';
 var PAGE2 = './index.html';
@@ -21,7 +21,9 @@ function precache(c) {
 
 self.addEventListener('install', function (e) {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(precache));
+  e.waitUntil(caches.open(CACHE).then(precache).then(function (c) {
+    return caches.open(CACHE).then(function (cc) { markChecked(cc); });
+  }));
 });
 
 self.addEventListener('activate', function (e) {
@@ -32,6 +34,24 @@ self.addEventListener('activate', function (e) {
     }).then(function () { return self.clients.claim(); })
   );
 });
+
+/* آخر مرة نزّلنا الصفحة من الشبكة — عشان مش نسحبها مع كل فتحة */
+var CHECK_KEY = './__checked';
+var RECHECK_MS = 30 * 60 * 1000;
+
+function freshEnough(c) {
+  return c.match(CHECK_KEY, { ignoreSearch: true }).then(function (hit) {
+    if (!hit) return false;
+    return hit.text().then(function (t) {
+      var last = Number(t) || 0;
+      return last > 0 && (Date.now() - last) < RECHECK_MS;
+    });
+  }).catch(function () { return false; });
+}
+
+function markChecked(c) {
+  try { c.put(CHECK_KEY, new Response(String(Date.now()))).catch(function () {}); } catch (e) {}
+}
 
 function store(response) {
   try {
@@ -70,11 +90,21 @@ self.addEventListener('fetch', function (e) {
   e.respondWith(
     caches.open(CACHE).then(function (c) {
       return fromCache(c).then(function (hit) {
-        var net = fetch(new Request(PAGE, { cache: 'no-cache', credentials: 'same-origin' }))
-          .then(function (r) { store(r); return r; })
-          .catch(function () { return null; });
-        if (hit) { net.catch(function () {}); return hit; }
-        return net.then(function (r) { return r || Response.error(); });
+        // من غير كاش: لازم نجيبها من الشبكة
+        if (!hit) {
+          return fetch(new Request(PAGE, { cache: 'no-cache', credentials: 'same-origin' }))
+            .then(function (r) { store(r); markChecked(c); return r; })
+            .catch(function () { return Response.error(); });
+        }
+        // معانا نسخة محفوظة: بنرد بيها على طول. مش بننزّل الصفحة كلها كل مرة —
+        // كده كل فتحة كانت بتسحب ١٠٠ كيلو على الفاضي. بنراجع كل ٣٠ دقيقة بس،
+        // وزرار التحديث (?__fresh) لسه بيجيب أحدث نسخة على طول.
+        return freshEnough(c).then(function (ok) {
+          if (ok) return hit;
+          return fetch(new Request(PAGE, { cache: 'no-cache', credentials: 'same-origin' }))
+            .then(function (r) { store(r); markChecked(c); return hit; })
+            .catch(function () { return hit; });
+        });
       });
     })
   );

@@ -64,9 +64,13 @@
     width: 100%; max-width: 100%;
     border-radius: 22px; padding: 8px 12px 10px;
     background: linear-gradient(180deg, rgba(0,0,0,.40), rgba(0,0,0,.64));
+    box-shadow: 0 12px 30px rgba(0,0,0,.32);
+  }
+  /* البلور الحيّ ده غالي على الآيفون، وبيتعاد رسمه كل فريم. محتاجينه بس لما تكون
+     فيه صورة ورا الأرقام؛ الخلفيات السادة معتمة أصلًا ومش محتاجاه. */
+  html.photo-bg .panel {
     -webkit-backdrop-filter: blur(16px) saturate(1.15);
     backdrop-filter: blur(16px) saturate(1.15);
-    box-shadow: 0 12px 30px rgba(0,0,0,.32);
   }
   .display-actions { display: flex; gap: 8px; justify-content: flex-start; margin-bottom: 4px; }
   .mini {
@@ -433,7 +437,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v24</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v25</b></div>
   </div>
 </div>
 
@@ -552,7 +556,7 @@
 
   var OPERATORS = Object.create(null);
   ('+ زايد زائد زود زياده جمع بلس plus add').split(' ').forEach(function (w) { OPERATORS[w] = '+'; });
-  ('- ناقص ناقصه ناقس سالب طرح الا minus subtract').split(' ').forEach(function (w) { OPERATORS[w] = '-'; });
+  ('- ناقص ناقصه ناقس نقص ينقص سالب طرح الا خصم minus subtract').split(' ').forEach(function (w) { OPERATORS[w] = '-'; });
   ('\u00D7 * x \u0641\u064A ضرب مره مرات times multiply').split(' ').forEach(function (w) { OPERATORS[w] = '\u00D7'; });
   ('\u00F7 / \u0639\u0644\u064A تقسيم قسمه قسمة divide over').split(' ').forEach(function (w) { OPERATORS[w] = '\u00F7'; });
 
@@ -631,6 +635,43 @@
     return null;
   }
 
+  /* الإملاء ساعات بيرجّع نفس الجزء مرتين ("165,000 ونقص واحد% ونقص 165,000 ونقص واحد
+     في المية"). بنشيل التكرار قبل الحساب: لو آخر كام كلمة مكررين قبلهم بالحرف (بأو
+     من غير «و»)، بنسيب نسخة واحدة — والنسخة اللي بعد المشغّل بتشيل المشغّل معاها. */
+  function sameWord(a, b) {
+    if (a === b) return true;
+    var sa = a.charAt(0) === '\u0648' ? a.slice(1) : a;
+    var sb = b.charAt(0) === '\u0648' ? b.slice(1) : b;
+    return sa === sb && sa.length >= 2;
+  }
+
+  function sameBlock(toks, i, j, len) {
+    for (var x = 0; x < len; x++) if (!sameWord(toks[i + x], toks[j + x])) return false;
+    return true;
+  }
+
+  function isOpWord(t) {
+    if (OPERATORS[t]) return true;
+    return t.length > 3 && t.charAt(0) === '\u0648' && !!OPERATORS[t.slice(1)];
+  }
+
+  function collapseRepeats(toks) {
+    var guard = 0;
+    while (guard++ < 4) {
+      var n = toks.length, hit = false;
+      for (var k = Math.floor(n / 2); k >= 3; k--) {
+        if (sameBlock(toks, n - k, n - 2 * k, k)) { toks.splice(n - 2 * k, k); hit = true; break; }
+        if (n - k - 1 >= k && isOpWord(toks[n - k - 1]) && sameBlock(toks, n - k, n - k - 1 - k, k)) {
+          toks.splice(n - k - 1, k + 1);
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) break;
+    }
+    return toks;
+  }
+
   function parseSpoken(text) {
     var heard = String(text == null ? '' : text).trim();
     var s = normalize(heard);
@@ -644,6 +685,7 @@
     s = s.replace(/([+\-\u00D7\u00F7*/()%])/g, ' $1 ');
 
     var tokens = s.split(/\s+/).filter(function (t) { return t.length > 0; });
+    tokens = collapseRepeats(tokens);
 
     var out = [];
     var acc = 0, cur = 0, started = false, dec = false;
@@ -711,9 +753,11 @@
 
       if (DECIMAL[t]) { dec = true; continue; }
 
-      if (OPERATORS[t]) {
+      var opWord = OPERATORS[t];
+      if (!opWord && t.length > 3 && t.charAt(0) === '\u0648') opWord = OPERATORS[t.slice(1)];   // "ونقص" = "و + نقص"
+      if (opWord) {
         flush();
-        var op = OPERATORS[t];
+        var op = opWord;
         if (last === null || last === 'op' || last === '(') {
           if (op === '-') { out.push('-'); last = 'op'; }
           continue;
@@ -744,7 +788,7 @@
     }
     while (parens > 0) { out.push(')'); parens--; }
 
-    var expression = out.join(' ').replace(/\s+%\s+/g, '% ').replace(/\s+/g, ' ').trim();
+    var expression = out.join(' ').replace(/\s*%/g, '%').replace(/\s+/g, ' ').trim();
     return {
       ok: /\d/.test(expression) && /[0-9]/.test(expression),
       expression: expression,
@@ -899,7 +943,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v24';
+  var BUILD = 'v25';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1664,11 +1708,29 @@
     s.tGrace = setTimeout(function () { commit(s); }, STOP_GRACE);
   }
 
+  /* لما محرك الكلام يبعت جزء نهائي وبعده يعيد الجملة كلها، مش بنلزق الاتنين في بعض:
+     بناخد الأطول لو واحد فيهم جوه التاني. */
+  function plainHeard(t) {
+    return String(t == null ? '' : t).replace(/[\u060C,.!?؟؛:]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function joinHeard(fin, itr, live) {
+    fin = String(fin == null ? '' : fin).replace(/\s+/g, ' ').trim();
+    itr = String(itr == null ? '' : itr).replace(/\s+/g, ' ').trim();
+    if (fin && itr) {
+      var nf = plainHeard(fin), ni = plainHeard(itr);
+      if (ni && nf && ni.indexOf(nf) >= 0) return itr;
+      if (nf && ni && nf.indexOf(ni) >= 0) return fin;
+      return (fin + ' ' + itr).replace(/\s+/g, ' ').trim();
+    }
+    return fin || itr || String(live == null ? '' : live).replace(/\s+/g, ' ').trim();
+  }
+
   function commit(s) {
     if (!s || s.done) return;
     s.done = true;
     clearTimers(s);
-    var text = ((s.final || '') + ' ' + (s.interim || '')).replace(/\s+/g, ' ').trim() || (s.live || '').trim();
+    var text = joinHeard(s.final, s.interim, s.live);
     if (session === s) session = null;
     diagSessions.push({
       n: sessionCount, mode: (s.rec && s.rec.continuous) ? 'long' : 'short',
@@ -1861,6 +1923,7 @@
   }
 
   function paint() {
+    try { document.documentElement.classList.toggle('photo-bg', current.type === 'photo' && !!photoUrl); } catch (e) {}
     if (current.type === 'photo' && photoUrl) {
       bgEl.style.background = '#000 url("' + photoUrl + '") center / cover no-repeat';
       scrimEl.classList.add('on');
@@ -2208,9 +2271,24 @@
     hasSR: !!SR
   };
 
+  try { performance.mark('calc-boot'); } catch (e) {}
   render();
-  renderRecent();
   paintUndo();
+  try { performance.mark('calc-painted'); } catch (e) {}
+
+  /* الشغل اللي مش لازم قبل أول رسم بيتأجل لما الشاشة تبقى ظاهرة: السجل،
+     والنسخة، وزرار التحديث. أول لمسة بتلاقي التطبيق جاهز من غير ما تستنى حاجة. */
+  function afterPaint(fn) {
+    if (window.requestAnimationFrame) {
+      requestAnimationFrame(function () { setTimeout(fn, 0); });
+    } else {
+      setTimeout(fn, 0);
+    }
+  }
+  afterPaint(function () {
+    try { renderRecent(); } catch (e) {}
+    try { performance.mark('calc-idle-ready'); } catch (e) {}
+  });
 
   var buildTag = document.getElementById('buildTag');
   if (buildTag) buildTag.textContent = BUILD;
@@ -2274,7 +2352,7 @@
       }
       checkUpdate();
     });
-    setTimeout(checkUpdate, 900);
+    afterPaint(function () { setTimeout(checkUpdate, 1200); });
     setInterval(checkUpdate, 180000);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) checkUpdate(); });
     window.addEventListener('online', checkUpdate);
