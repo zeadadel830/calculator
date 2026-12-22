@@ -437,7 +437,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v25</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v26</b></div>
   </div>
 </div>
 
@@ -943,7 +943,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v25';
+  var BUILD = 'v26';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1174,12 +1174,12 @@
   var lastLine = '';
   var STOP_GRACE = 400;        // بعد ما التسجيل يقف: فرصة أخيرة للكلام النهائي
   var START_DEADLINE = 2400;   // اتقبل بس المحرك مجاش
-  var NO_SPEECH_CAP = 20000;   // المايك اتفتح ومفيش أي كلام خالص — سقف طويل
-  var NO_RESULT_CAP = 10000;   // بدأ يتكلم بس المحرك مرجّعش أي نتيجة
+  var NO_SPEECH_CAP = 7000;    // المايك اتفتح ومفيش أي كلام: نقفل بسرعة ونقوله بصراحة
+  var NO_RESULT_CAP = 7000;    // بدأ يتكلم بس المحرك مرجّعش أي نتيجة
   var SETTLE_FINAL = 500;      // خلص كلامه (نتيجة نهائية): نقفل بعد نص ثانية
   var SETTLE_INTERIM = 2200;   // سكت وهو بيتكلم: نقفل بعد ثانيتين
   var SETTLE_SPEECHEND = 1200; // المحرك حس إن الكلام خلص
-  var MAX_SESSION_MS = 30000;  // سقف أمان: مفيش جلسة تفضل مفتوحة أكتر من كده
+  var MAX_SESSION_MS = 20000;  // سقف أمان: مفيش جلسة تفضل مفتوحة أكتر من كده
 
   var MIC_KEY = 'calc.mic';           // granted | denied
   var MODE_KEY = 'calc.voiceMode';    // long | short
@@ -1262,7 +1262,7 @@
 
   var DIAG_HINT = {
     denied: 'إذن المايك مقفول. افتح الإعدادات ← سفاري (في iOS ١٨ وفوق: التطبيقات ← سفاري) ← المايكروفون ← اسمح. ولو التطبيق على الشاشة الرئيسية: الإعدادات ← حاسبة ← المايكروفون ← اسمح. وبعد كده ارجع هنا ودوس «جرّب تاني».',
-    silent: 'المايك اتفتح بس مفيش كلام وصل للمحرك. اتكلم على طول بعد ما تدوس، وتأكد إن «الإملاء» و«سيري» شغالين في الإعدادات. جرّب تاني، ولو نفس الحكاية استمرت ابعت الصورة دي.',
+    silent: 'المايك اتفتح بس محرك الكلام مردّش بأي كلام. ده بيحصل في آيفون لما التطبيق متضاف على الشاشة الرئيسية. جرّب تاني، ولو نفس الحكاية: اقفل التطبيق من مفتاح التابات وافتحه، أو استخدم «اكتب» واكتب الحسبة.',
     ios27: 'ده عيب معروف في iOS 27 نفسه: أول تسجيل في التاب بيشتغل واللي بعده بيسكت. الحل المؤقت: اقفل التطبيق من مفتاح التابات وافتحه تاني، أو استخدم مايك الكيبورد في «اكتب الحسبة».',
     generic: 'ابعت الصورة دي وأنا أعرف بالظبط وقف فين.'
   };
@@ -1286,8 +1286,13 @@
     voiceBar.dataset.state = state;
     voiceText.textContent = text;
     voiceIcon.style.display = (state === 'listening' || state === 'idle') ? '' : 'none';
-    // «تعديل» بيظهر بس لما يكون فيه كلام اتسمع فعلًا
-    voiceEditBtn.hidden = !((state === 'heard' || state === 'error') && !!heardText);
+    // «تعديل» لما يكون فيه كلام اتسمع، و«اكتب» لما المايك مسمعش حاجة خالص
+    var canEdit = (state === 'heard' || state === 'error') && !!heardText;
+    var canType = (state === 'error') && !heardText;
+    voiceEditBtn.hidden = !(canEdit || canType);
+    if (voiceEditBtn.textContent !== (canEdit ? 'تعديل' : 'اكتب')) {
+      voiceEditBtn.textContent = canEdit ? 'تعديل' : 'اكتب';
+    }
     voiceCloseBtn.hidden = (state === 'idle');
     if (voiceDiagBtn) voiceDiagBtn.hidden = !(state === 'error' && !!diagKind);
     if (diagKind) voiceBar.dataset.diag = diagKind; else delete voiceBar.dataset.diag;
@@ -1759,10 +1764,11 @@
         return;
       }
       // المايك اتفتح، وعدّى وقت من غير كلام، أو مرتين ورا بعض رجعوا فاضيين = محرك الكلام ساكت
-      if (s.silent || (s.audio && !s.speech && emptyStreak >= 2)) {
-        bar('error', 'الصوت اتفتح ومفيش كلام', 'silent');
-        showDiag('silent');
-        return;
+      if (s.silent || (s.audio && !s.speech)) {
+        // المحرك فتح المايك ومجابش أي كلام — ده بيحصل كتير في آيفون لما الصفحة
+        // متضافة على الشاشة الرئيسية. مش بنسيب الشريط عالق على «بتسمعك».
+        bar('error', 'مش سامع حاجة — جرّب تاني', 'silent');
+        return;   // الرسالة في الشريط + زرار «اكتب»؛ ورقة التشخيص لو حبها من زرار «تشخيص»
       }
       if (err === 'aborted') { bar('error', 'التسجيل اتقطع — دوس تاني'); return; }
       bar('error', 'مسمعتش حاجة — دوس تاني');
