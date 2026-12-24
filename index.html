@@ -437,7 +437,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v27</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v28</b></div>
   </div>
 </div>
 
@@ -944,7 +944,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v27';
+  var BUILD = 'v28';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1158,38 +1158,50 @@
   });
 
   /* ------------------------------------------------------------ voice
-     التعرف على الكلام بيشتغل جوه الصفحة نفسها بـ webkitSpeechRecognition — نفس محرك
-     Siri اللي في الآيفون. مفيش تسجيل صوت بيترفع لأي سيرفر، فمفيش صيغة تسجيل ولا رفع:
-     الصوت بيتحوّل لكلام جوه الجهاز/خدمة آبل وبس النص هو اللي بيرجع.
+     المايك هنا بنفس طريقة تطبيق الحسابات (cloud-yara) بالحرف: كل جلسة استماع بتشتغل
+     في مستند جديد جوه iframe مخفي، وبعدها المستند بيتشال.
 
-     إذن المايك: بيتطلب مرة واحدة جوه ضغطة الزرار نفسها، وبعد كده بنفتكره — الزرار
-     بيبدأ على طول من غير أي سؤال. لو الإذن مرفوض، بنقوله مرة واحدة إزاي يرجّعه.
-     (قبل كده كان التسجيل بيشتغل جوه iframe جديد كل مرة، وآيفون كان بيحسبه سياق جديد
-     فكان بيسأل على الإذن كل مرة — اتشال.) */
+     ليه؟ لأن iOS Safari مش بيرجّع يشغّل webkitSpeechRecognition في نفس المستند:
+     الجلسة التانية بتفتح (onstart + audiostart) ومفيش صوت بيوصل للمحرك خالص.
+     ده بالظبط اللي كان بيحصل في v19–v27 لما المحرك كان جوه الصفحة نفسها — الصفحة
+     كانت بتفتح المايك وتقفله بعد ٧ ثواني من غير كلمة واحدة. تطبيق الحسابات فضل
+     شغال لأنه لسه بيعمل مستند جديد لكل جلسة.
+
+     مفيش getUserMedia هنا خالص: محرك الكلام نفسه هو اللي بيطلب إذن المايك أول مرة،
+     والإذن بيتحفظ للموقع — فمفيش سؤال إذن في كل مرة.
+
+     الإعدادات بتتجرّب بالترتيب (V_TRIES). لو إعداد فتح المايك ومجابش كلام، بنروح
+     للي بعده لوحدنا؛ ولو كله فشل بنقوله بصراحة ونفتحله الكتابة اليدوية. */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  var LANG = 'ar-EG';
+  var LANG = 'ar-EG';              // اللغة الافتراضية (بتتغيّر مع الإعداد اللي بينجح)
   /* سيرفر وسيط للتفريغ النصي — فاضي معناها المسار ده مقفول تمامًا */
   var VOICE_ENDPOINT = '';
   var session = null;
+  var frame = null;                // الـiframe المخفي بتاع الجلسة الحالية
   var heardText = '';
   var lastLine = '';
-  var STOP_GRACE = 400;        // بعد ما التسجيل يقف: فرصة أخيرة للكلام النهائي
-  var START_DEADLINE = 2400;   // اتقبل بس المحرك مجاش
-  var NO_SPEECH_CAP = 7000;    // المايك اتفتح ومفيش أي كلام: نقفل بسرعة ونقوله بصراحة
-  var NO_RESULT_CAP = 7000;    // بدأ يتكلم بس المحرك مرجّعش أي نتيجة
-  var SETTLE_FINAL = 500;      // خلص كلامه (نتيجة نهائية): نقفل بعد نص ثانية
-  var SETTLE_INTERIM = 2200;   // سكت وهو بيتكلم: نقفل بعد ثانيتين
-  var SETTLE_SPEECHEND = 1200; // المحرك حس إن الكلام خلص
-  var MAX_SESSION_MS = 20000;  // سقف أمان: مفيش جلسة تفضل مفتوحة أكتر من كده
+  var START_DEADLINE = 8000;       // المحرك اتقبل بس مجاش — بنعيد مرة وبعدها نقول مش بيبدأ
+  var RESULT_DEADLINE = 8000;      // المايك فتح ومفيش أي كلام مفهوم
+  var QUIET_MS = 4000;             // ظهر كلام وبعدين سكت: نقفل ونحسب (زي تطبيق الحسابات)
+  var UTTERANCE_MAX_MS = 30000;    // سقف أمان للجلسة الواحدة
+  var STOP_GRACE = 900;            // بعد ما يدوس إيقاف: فرصة أخيرة للكلام النهائي
+
+  /* إعدادات المحرك بالترتيب — نفس ترتيب تطبيق الحسابات */
+  var V_TRIES = [
+    { lang: 'ar-EG', cont: true,  name: 'ar-EG مستمر' },
+    { lang: 'ar-EG', cont: false, name: 'ar-EG دفعة' },
+    { lang: 'ar-SA', cont: true,  name: 'ar-SA مستمر' }
+  ];
+  var tryIdx = 0;                  // الإعداد اللي بنجرّبه دلوقتي (وبنفتكر اللي نجح)
 
   var MIC_KEY = 'calc.mic';           // granted | denied
   var MODE_KEY = 'calc.voiceMode';    // long | short
   var micState = 'unknown';
-  var voiceMode = 'short';     // continuous = false — الجلسة تقفل لوحدها بعد الجملة
+  var voiceMode = 'short';
   try { micState = localStorage.getItem(MIC_KEY) || 'unknown'; } catch (e) {}
   var sessionCount = 0;
   var failCount = 0;
-  var diagSessions = [];       // آخر ٣ جلسات: عشان نعرف onresult بيتنادى ولا لأ
+  var diagSessions = [];       // آخر ٣ جلسات: عشان نعرف المحرك رجّع كلام ولا لأ
   var emptyStreak = 0;      // كام مرة ورا بعض التسجيل رجع فاضي
   var deniedShown = false;
   var lastVoiceMs = 0;      // آخر قياس: من وقف التسجيل لحد النتيجة
@@ -1239,9 +1251,9 @@
     var out = [];
     out.push('النسخة: ' + BUILD);
     out.push('آي أو إس: ' + (iosVersion() || '—') + (isStandalone() ? ' · أيقونة الشاشة' : ' · سفاري'));
-    out.push('التعرف على الكلام: ' + (SR ? 'متاح' : 'مش موجود') + ' · اللغة: ' + LANG);
+    out.push('التعرف على الكلام: ' + (SR ? 'متاح' : 'مش موجود') + ' · المسار: iframe (زي تطبيق الحسابات)');
     out.push('إذن المايك: ' + ({ granted: 'متاح', denied: 'مرفوض', unknown: 'لسه متسألش' }[micState] || micState));
-    out.push('وضع التسجيل: ' + voiceMode + ' · جلسات: ' + sessionCount + ' · فاشلة: ' + failCount);
+    out.push('الإعداد: ' + V_TRIES[Math.min(tryIdx, V_TRIES.length - 1)].name + ' · جلسات: ' + sessionCount + ' · فاشلة: ' + failCount);
     if (diagSessions.length) {
       out.push('--- الجلسات ---');
       for (var j = 0; j < diagSessions.length; j++) {
@@ -1264,7 +1276,7 @@
 
   var DIAG_HINT = {
     denied: 'إذن المايك مقفول. افتح الإعدادات ← سفاري (في iOS ١٨ وفوق: التطبيقات ← سفاري) ← المايكروفون ← اسمح. ولو التطبيق على الشاشة الرئيسية: الإعدادات ← حاسبة ← المايكروفون ← اسمح. وبعد كده ارجع هنا ودوس «جرّب تاني».',
-    silent: 'المايك اتفتح بس محرك الكلام مردّش بأي كلام. ده بيحصل في آيفون لما التطبيق متضاف على الشاشة الرئيسية. جرّب تاني، ولو نفس الحكاية: اقفل التطبيق من مفتاح التابات وافتحه، أو استخدم «اكتب» واكتب الحسبة.',
+    silent: 'المحرك جرّب كل الإعدادات (ar-EG مستمر، ar-EG دفعة، ar-SA) ومسمعش كلام. جرّب تاني بعد ما تقفل التطبيق من مفتاح التابات وتفتحه، ولو نفس الحكاية استخدم «اكتب» واكتب الحسبة — الحسابات كلها شغالة بالكتابة.',
     ios27: 'ده عيب معروف في iOS 27 نفسه: أول تسجيل في التاب بيشتغل واللي بعده بيسكت. الحل المؤقت: اقفل التطبيق من مفتاح التابات وافتحه تاني، أو استخدم مايك الكيبورد في «اكتب الحسبة».',
     generic: 'ابعت الصورة دي وأنا أعرف بالظبط وقف فين.'
   };
@@ -1353,180 +1365,74 @@
     bar('idle', isOnline() ? BAR_IDLE : BAR_OFFLINE);
   }
 
-  /* قفل المايك بجد: stop الأول (بيخلّي آخر كلام يتبعت)، وبعد نص ثانية abort بيفصل
-     الالتقاط فعلًا — على آيفون الـstop لوحده ساعات بيسيب المايك شغال. */
-  function stopEngine(s) {
-    if (!s || !s.rec) return;
-    var rec = s.rec;
-    try { rec.stop(); } catch (e) {}
-    setTimeout(function () {
-      try {
-        rec.onresult = null; rec.onerror = null; rec.onend = null;
-        rec.onaudiostart = null; rec.onspeechstart = null; rec.onspeechend = null; rec.onsoundstart = null;
-        rec.abort();
-      } catch (e) {}
-    }, 450);
+  /* ---- المحرك: كل جلسة في مستند جديد جوه iframe مخفي ---- */
+  var SR_DOC = '<!doctype html><meta charset="utf-8"><title>sr</title><script>' +
+    '(function(){' +
+    'var rec=null,allText="",quiet=null;' +
+    'function post(m){try{parent.postMessage(Object.assign({__sr:1},m),"*")}catch(e){}}' +
+    'function armQuiet(ms){try{clearTimeout(quiet)}catch(e){}quiet=setTimeout(function(){done()},ms||1200)}' +
+    'function done(){post({t:"done",text:(allText||"").trim()})}' +
+    'window.__start=function(lang,cont){' +
+    'try{' +
+    'var SR=window.SpeechRecognition||window.webkitSpeechRecognition;' +
+    'if(!SR){post({t:"error",error:"unsupported"});return}' +
+    'rec=new SR();' +
+    'rec.lang=lang||"ar-EG";rec.interimResults=true;rec.continuous=(cont!==false);rec.maxAlternatives=1;' +
+    'rec.onstart=function(){post({t:"start"})};' +
+    'rec.onaudiostart=function(){post({t:"audio"})};' +
+    'rec.onspeechstart=function(){post({t:"speech"})};' +
+    'rec.onresult=function(ev){' +
+    'var fin="",int="";' +
+    'for(var i=ev.resultIndex;i<ev.results.length;i++){var r=ev.results[i];if(r.isFinal){fin+=r[0].transcript+" "}else{int+=r[0].transcript}}' +
+    'if(fin)allText=(allText+" "+fin).replace(/\\s+/g," ").trim();' +
+    'var live=(allText+" "+(int||"")).replace(/\\s+/g," ").trim();' +
+    'post({t:"result",final:fin,interim:int,text:live})};' +
+    'rec.onerror=function(e){post({t:"error",error:(e&&e.error)||"unknown"})};' +
+    'rec.onend=function(){post({t:"end"})};' +
+    'rec.start();' +
+    '}catch(e){post({t:"error",error:"exception"})}' +
+    '};' +
+    'window.__finish=function(){try{if(rec){try{rec.stop()}catch(e){};setTimeout(function(){done()},600)}}catch(e){}};' +
+    'window.__stop=function(){try{if(rec){rec.onend=null;rec.onerror=null;rec.onresult=null;rec.abort()}}catch(e){}}' +
+    '})();' +
+    '<\/script>';
+
+  function dropFrame() {
+    if (!frame) return;
+    try { if (frame.contentWindow && frame.contentWindow.__stop) frame.contentWindow.__stop(); } catch (e) {}
+    try { frame.src = 'about:blank'; } catch (e) {}
+    try { if (frame.parentNode) frame.parentNode.removeChild(frame); } catch (e) {}
+    frame = null;
+  }
+  function newFrame() {
+    dropFrame();
+    var f = document.createElement('iframe');
+    f.setAttribute('aria-hidden', 'true');
+    /* fixed جوه الشاشة مش left:-9999px — العنصر برّه الشاشة بيكبّر عرض المستند،
+       وده اللي كان بيزحلق الصفحة على آيفون أول ما المايك يشتغل. */
+    f.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;z-index:-1';
+    document.body.appendChild(f);
+    var doc = f.contentDocument || f.contentWindow.document;
+    doc.open(); doc.write(SR_DOC); doc.close();
+    frame = f;
+    return f;
   }
 
   function clearTimers(s) {
     try { clearTimeout(s.tStart); } catch (e) {}
-    try { clearTimeout(s.tSilent); } catch (e) {}
+    try { clearTimeout(s.tAudio); } catch (e) {}
+    try { clearTimeout(s.tResult); } catch (e) {}
+    try { clearTimeout(s.tQuiet); } catch (e) {}
     try { clearTimeout(s.tGrace); } catch (e) {}
-    try { clearTimeout(s.tSettle); } catch (e) {}
     try { clearTimeout(s.tMax); } catch (e) {}
-    try { clearTimeout(s.tNoResult); } catch (e) {}
-  }
-
-  /* أول ما الحسبة تبقى كاملة، أو بعد سكوت، بنقفل المايك لوحدنا ونحسب */
-  function armSettle(s, ms) {
-    clearTimeout(s.tSettle);
-    s.tSettle = setTimeout(function () {
-      if (session !== s || s.done) return;
-      finishSession(s);
-    }, ms);
-  }
-  function finishSession(s) {
-    if (!s || s.done) return;
-    diag('auto-stop');
-    commit(s);          // commit بيقفل المحرك بنفسه
+    try { if (s.watch) clearInterval(s.watch); } catch (e) {}
   }
 
   function fail(why, kind) {
     session = null;
     failCount++;
+    dropFrame();
     bar('error', why, kind);
-  }
-
-  /* المايك اتفتح من غير أي كلام: العلامة المميزة لعيب iOS 27 */
-  /* المايك اتفتح ومفيش أي كلام: بنستنى طويل (٢٠ ثانية) قبل ما نقفل — يمكن بدأ يتكلم
-     متأخر. ومش بنعمل abort طول ما هو بيتكلم. */
-  function armSilence(s) {
-    clearTimeout(s.tSilent);
-    s.tSilent = setTimeout(function () {
-      if (session !== s || s.done || s.speech) return;
-      s.silent = true;
-      diag('no-speech-cap');
-      finishSession(s);
-    }, NO_SPEECH_CAP);
-  }
-
-  /* بدأ يتكلم بس المحرك مش راضي يرجّع نص: سقف ١٠ ثواني بعد أول صوت */
-  function armNoResult(s) {
-    clearTimeout(s.tNoResult);
-    s.tNoResult = setTimeout(function () {
-      if (session !== s || s.done || s.res.interim || s.res.final) return;
-      s.silent = true;
-      diag('no-result-cap');
-      finishSession(s);
-    }, NO_RESULT_CAP);
-  }
-
-  function beginRecognition() {
-    var s = {
-      final: '', interim: '', live: '', started: false, audio: false, speech: false,
-      done: false, error: '', silent: false, rec: null,
-      t0: nowMs(), res: { first: 0, interim: 0, final: 0 },
-      prev: { expr: expr, justEvaluated: justEvaluated, lastValue: lastValue }
-    };
-    var rec;
-    try { rec = new SR(); } catch (e) { diag('new-throw', e && e.name); fail('مش قادر أفتح التسجيل', 'generic'); return; }
-    session = s;
-    sessionCount++;
-    s.rec = rec;
-    rec.lang = LANG;
-    rec.continuous = false;   // سفاري بيثبت على الوضع القصير: الجلسة تقفل لوحدها بعد الجملة
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    diag('start', 'continuous=' + rec.continuous + ' lang=' + LANG);
-
-    rec.onstart = function () { s.started = true; clearTimeout(s.tStart); diag('start'); };
-    rec.onaudiostart = function () { s.audio = true; diag('audiostart'); armSilence(s); };
-    rec.onsoundstart = function () { s.sound = true; diag('soundstart'); };
-    rec.onspeechstart = function () { s.speech = true; clearTimeout(s.tSilent); diag('speechstart'); armNoResult(s); };
-    rec.onspeechend = function () { diag('speechend'); armSettle(s, SETTLE_SPEECHEND); };
-    rec.onnomatch = function () { diag('nomatch'); };
-    rec.onresult = function (ev) {
-      var fin = '', int = '';
-      for (var i = ev.resultIndex; i < ev.results.length; i++) {
-        var r = ev.results[i];
-        if (r.isFinal) fin += r[0].transcript + ' ';
-        else int += r[0].transcript;
-      }
-      if (fin) s.final = (s.final + ' ' + fin).replace(/\s+/g, ' ').trim();
-      if (int) s.interim = int.trim();
-      if (!s.res.first && (fin || int)) s.res.first = Math.round(nowMs() - s.t0);
-      if (fin) s.res.final++;
-      if (int) s.res.interim++;
-      var live = (s.final + ' ' + s.interim).replace(/\s+/g, ' ').trim();
-      diag('result', (fin ? 'final' : 'interim') + ':' + live.slice(0, 40));
-      if (!live) return;
-      s.live = live;
-      var r2 = computeLive(live);
-      if (r2.ok) {
-        expr = r2.expression.replace(/\s+/g, '');
-        justEvaluated = true;
-        render();
-        bar('listening', 'بتسمعك… ' + (r2.expression === String(r2.display) ? r2.display : pretty(r2.expression) + ' = ' + r2.display));
-      }
-      // النتيجة ظهرت: نقفل المايك. لو الجملة فيها عملية حسابية (خلص الحسبة) بنقفل
-      // بسرعة؛ لو رقم لوحده يمكن لسه بيكمل، فبنسيبه شوية.
-      var hasOp = /[+\-\u00D7\u00F7%]/.test(r2.ok ? r2.expression : live);
-      armSettle(s, (fin && hasOp) ? SETTLE_FINAL : SETTLE_INTERIM);
-    };
-    rec.onerror = function (e) {
-      s.error = (e && e.error) || 'unknown';
-      diag('error', s.error);
-    };
-    rec.onend = function () { diag('end'); commit(s); };
-
-    bar('listening', BAR_LISTEN);
-    try {
-      rec.start();
-    } catch (e) {
-      diag('start-throw', e && e.name);
-      session = null;
-      fail('مش قادر أفتح التسجيل', 'generic');
-      return;
-    }
-    s.tStart = setTimeout(function () {
-      if (session !== s || s.started) return;
-      diag('no-start-event');
-      session = null;
-      fail('المايك مش بيبدأ — دوس تاني', 'generic');
-    }, START_DEADLINE);
-    s.tMax = setTimeout(function () {
-      if (session !== s || s.done) return;
-      diag('max-session');
-      finishSession(s);
-    }, MAX_SESSION_MS);
-  }
-
-  /* الإذن: مرة واحدة بس. أول ضغطة بتطلب الإذن جوه اللمسة نفسها، وبعد كده بنفتكره
-     (وبنسأل سفاري نفسه لو بيدعم السؤال)، فالضغطات اللي بعدها بتبدأ على طول.
-     الـstream بيتقفل بعد التأكيد — مبنسبهوش مفتوح عشان نقطة المايك في الآيفون
-     تفضل مطافية، ولما محرك الكلام يبقى حر ياخد المايك. */
-  var micAsk = null;
-  function askMicOnce() {
-    if (micAsk) return micAsk;
-    micAsk = navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-      diag('gum:ok');
-      try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
-      micState = 'granted';
-      save(MIC_KEY, 'granted');
-      return 'granted';
-    }).catch(function (err) {
-      var name = (err && err.name) || 'unknown';
-      diag('gum:err', name);
-      micAsk = null;   // نقدر نطلب تاني بعد ما يظبط الإعدادات
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-        micState = 'denied';
-        save(MIC_KEY, 'denied');
-        return 'denied';
-      }
-      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'nodevice';
-      return 'error';
-    });
-    return micAsk;
   }
 
   function micDenied() {
@@ -1534,25 +1440,128 @@
     if (!deniedShown) { deniedShown = true; showDiag('denied'); }
   }
 
+  /* إعداد تاني لوحده: المحرك فتح ومجابش كلام */
+  function nextTry() {
+    if (tryIdx < V_TRIES.length - 1) {
+      tryIdx++;
+      diag('next-try', V_TRIES[tryIdx].name);
+      toast('محرك الكلام مردّش — بجرّب ' + V_TRIES[tryIdx].name);
+      setTimeout(function () { if (!session) beginSession(); }, 350);
+      return true;
+    }
+    tryIdx = 0;
+    return false;
+  }
+
+  /* ظهر كلام وبعدين سكت: نقفل ونحسب. مبنعيدش الفتح لوحدنا. */
+  function armQuiet(s) {
+    clearTimeout(s.tQuiet);
+    s.tQuiet = setTimeout(function () {
+      if (session !== s || s.done) return;
+      diag('quiet-stop');
+      commit(s);
+    }, QUIET_MS);
+  }
+
+  function beginSession() {
+    dropFrame();
+    session = null;
+    var cfg = V_TRIES[Math.min(tryIdx, V_TRIES.length - 1)];
+    var s = {
+      cfg: cfg, mode: cfg.cont ? 'long' : 'short', started: false, retried: false,
+      audio: false, speech: false, final: '', interim: '', live: '', error: '',
+      done: false, silent: false, t0: nowMs(),
+      res: { first: 0, interim: 0, final: 0 },
+      prev: { expr: expr, justEvaluated: justEvaluated, lastValue: lastValue }
+    };
+    session = s;
+    sessionCount++;
+    bar('listening', BAR_LISTEN);
+    var f;
+    try { f = newFrame(); } catch (e) { diag('frame-err', e && e.name); session = null; fail('مش قادر أفتح المايك', 'generic'); return; }
+    diag('frame', cfg.name);
+    try {
+      if (typeof f.contentWindow.__start === 'function') f.contentWindow.__start(cfg.lang, cfg.cont);
+      else f.addEventListener('load', function () { try { f.contentWindow.__start(cfg.lang, cfg.cont); } catch (e) {} });
+    } catch (e) { diag('frame-start-err'); }
+
+    s.tStart = setTimeout(function () {
+      if (session !== s || s.started) return;
+      if (!s.retried) { s.retried = true; diag('restart'); beginSession(); return; }
+      fail('المايك مش بيبدأ — دوس تاني', 'generic');
+    }, START_DEADLINE);
+
+    s.tResult = setTimeout(function () {
+      if (session !== s || s.done) return;
+      if (s.live || s.final || s.interim) return;
+      diag('no-result', cfg.name);
+      commit(s);
+    }, RESULT_DEADLINE);
+
+    s.tMax = setTimeout(function () {
+      if (session !== s || s.done) return;
+      diag('max-session');
+      commit(s);
+    }, UTTERANCE_MAX_MS);
+  }
+
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.__sr !== 1) return;
+    var s = session;
+    if (!s || s.done) return;
+    if (d.t === 'start') {
+      s.started = true;
+      clearTimeout(s.tStart);
+      diag('sr:start');
+    } else if (d.t === 'audio') {
+      s.audio = true;
+      diag('sr:audio');
+    } else if (d.t === 'speech') {
+      s.speech = true;
+      diag('sr:speech');
+    } else if (d.t === 'result') {
+      if (d.final) s.final = (s.final + ' ' + d.final).replace(/\s+/g, ' ').trim();
+      if (d.interim) s.interim = String(d.interim).trim();
+      var live = String(d.text || '').trim() || (s.final + ' ' + s.interim).trim();
+      if (!live) return;
+      if (!s.res.first) s.res.first = Math.round(nowMs() - s.t0);
+      if (d.final) s.res.final++; else s.res.interim++;
+      s.live = live;
+      diag('sr:result', (d.final ? 'final' : 'interim') + ':' + live.slice(0, 30));
+      var r2 = computeLive(live);
+      if (r2.ok) {
+        expr = r2.expression.replace(/\s+/g, '');
+        justEvaluated = true;
+        render();
+        bar('listening', 'بتسمعك… ' + (r2.expression === String(r2.display) ? r2.display : pretty(r2.expression) + ' = ' + r2.display));
+      } else {
+        bar('listening', 'بتسمعك… ' + live.slice(0, 40));
+      }
+      armQuiet(s);
+    } else if (d.t === 'done') {
+      diag('sr:done');
+      commit(s, d.text);
+    } else if (d.t === 'end') {
+      diag('sr:end');
+      commit(s);
+    } else if (d.t === 'error') {
+      s.error = d.error || 'unknown';
+      diag('sr:error', s.error);
+      if (s.error === 'not-allowed' || s.error === 'service-not-allowed') {
+        micState = 'denied'; save(MIC_KEY, 'denied');
+      }
+    }
+  });
+
   function startVoice() {
     if (session) return;
     if (VOICE_ENDPOINT) { startRecording(); return; }   // مسار الرفع — شغال بس لو الـendpoint متظبط
     if (!SR) { diag('unsupported'); fail('المتصفح ده مش بيدعم التسجيل', 'generic'); return; }
     if (!isOnline()) { diag('offline'); bar('error', BAR_OFFLINE); return; }
-    if (micState === 'denied') { micDenied(); return; }
     diagLog = [];
-    diag('tap', 'mode=' + voiceMode + ' mic=' + micState);
-    if (micState === 'granted' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      beginRecognition();
-      return;
-    }
-    diag('gum:ask');
-    askMicOnce().then(function (r) {
-      if (r === 'granted') { beginRecognition(); return; }
-      if (r === 'denied') { micDenied(); return; }
-      if (r === 'nodevice') { fail('مفيش مايك في الجهاز', 'generic'); return; }
-      fail('المايك مش راضي يفتح', 'generic');
-    });
+    diag('tap', 'try=' + V_TRIES[Math.min(tryIdx, V_TRIES.length - 1)].name + ' mic=' + micState);
+    beginSession();
   }
 
   /* لو سفاري بيرد على سؤال الإذن، بنقراه عند الفتح: كده لو الإذن اتظبط من
@@ -1747,9 +1756,11 @@
     var s = session;
     if (!s) return;
     diag('stop-tap');
+    s.userStop = true;     // وقف بإيده: مش بنعيد المحاولة لوحده بعد كده
     clearTimers(s);
     if (s.mode === 'rec') { stopRecording(s); return; }
-    try { if (s.rec) s.rec.stop(); } catch (e) {}
+    /* بنقوله خلّص: المحرك بيبعت آخر جزء نهائي، وبعدها بنحسب باللي اتسمع */
+    try { if (frame && frame.contentWindow && frame.contentWindow.__finish) frame.contentWindow.__finish(); } catch (e) {}
     s.tGrace = setTimeout(function () { commit(s); }, STOP_GRACE);
   }
 
@@ -1771,20 +1782,20 @@
     return fin || itr || String(live == null ? '' : live).replace(/\s+/g, ' ').trim();
   }
 
-  function commit(s) {
+  function commit(s, textOverride) {
     if (!s || s.done) return;
     s.done = true;
     clearTimers(s);
-    var text = joinHeard(s.final, s.interim, s.live);
+    var text = String(textOverride || '').trim() || joinHeard(s.final, s.interim, s.live);
     if (session === s) session = null;
+    dropFrame();
     diagSessions.push({
-      n: sessionCount, mode: (s.rec && s.rec.continuous) ? 'long' : 'short',
+      n: sessionCount, mode: (s.cfg && s.cfg.name) || s.mode,
       audio: !!s.audio, speech: !!s.speech,
       interim: s.res.interim, final: s.res.final, first: s.res.first,
       err: s.error || (text ? 'تمام' : 'فاضي')
     });
     if (diagSessions.length > 3) diagSessions.shift();
-    stopEngine(s);
     if (!text) {
       failCount++;
       emptyStreak++;
@@ -1799,26 +1810,16 @@
       if (err === 'network') { bar('error', 'الصوت محتاج نت'); return; }
       if (err === 'audio-capture') { bar('error', 'مفيش مايك متاح'); return; }
       if (err === 'language-not-supported') {
-        voiceMode = 'short'; save(MODE_KEY, 'short');
+        if (nextTry()) return;
         bar('error', 'اللغة مش مدعومة — دوس تاني');
         return;
       }
-      // المايك اتفتح، وعدّى وقت من غير كلام، أو مرتين ورا بعض رجعوا فاضيين = محرك الكلام ساكت
-      if (VOICE_ENDPOINT && (s.silent || (s.audio && !s.speech) || !text)) {
-        // المحرك سكت ومفيش نتيجة: بنحوّل على تسجيل + تفريغ على السيرفر من غير ما نسأله
-        diag('fallback:rec');
-        bar('listening', 'هسجّل وأفرّغ على السيرفر… دوس لما تخلص');
-        setTimeout(startRecording, 150);
-        return;
-      }
-      if (s.silent || (s.audio && !s.speech)) {
-        // المحرك فتح المايك ومجابش أي كلام — ده بيحصل كتير في آيفون لما الصفحة
-        // متضافة على الشاشة الرئيسية. مش بنسيب الشريط عالق على «بتسمعك».
-        bar('error', 'مش سامع حاجة — جرّب تاني', 'silent');
-        return;   // الرسالة في الشريط + زرار «اكتب»؛ ورقة التشخيص لو حبها من زرار «تشخيص»
-      }
-      if (err === 'aborted') { bar('error', 'التسجيل اتقطع — دوس تاني'); return; }
-      bar('error', 'مسمعتش حاجة — دوس تاني');
+      if (s.userStop) { bar('error', 'مسمعتش حاجة — دوس تاني'); return; }
+      // المحرك فتح ومجابش كلام: بنجرّب إعداد تاني لوحده (نفس ترتيب تطبيق الحسابات)
+      if (nextTry()) return;
+      // كله فشل: رسالة واضحة + الكتابة اليدوية على طول
+      bar('error', 'محرك الكلام مش راضي يسمعك — اكتب الحسبة', 'silent');
+      setTimeout(function () { openSheet(''); }, 250);
       return;
     }
     emptyStreak = 0;
@@ -1880,7 +1881,7 @@
   voiceCloseBtn.addEventListener('click', function () {
     var s = session;
     session = null;
-    if (s) { s.done = true; clearTimers(s); stopEngine(s); }
+    if (s) { s.done = true; clearTimers(s); dropFrame(); }
     diag('close-tap');
     heardText = '';
     lastLine = '';
@@ -1894,47 +1895,49 @@
   /* ---- اختبار المحرك: بنجرّب ٤ إعدادات ورا بعض ونقول أنهي واحدة رجّعت كلام ----
      الهدف: نعرف من موبايله هو (مش من تقديرات) إذا كان فيه إعداد بيشتغل على iOS. */
   var PROBE = [
-    { name: 'ar-EG قصير', lang: 'ar-EG', continuous: false },
-    { name: 'ar-EG طويل', lang: 'ar-EG', continuous: true },
-    { name: 'ar قصير', lang: 'ar', continuous: false },
-    { name: 'en-US (اختبار)', lang: 'en-US', continuous: false }
+    { name: 'ar-EG مستمر', lang: 'ar-EG', cont: true },
+    { name: 'ar-EG دفعة', lang: 'ar-EG', cont: false },
+    { name: 'ar-SA مستمر', lang: 'ar-SA', cont: true }
   ];
   var probing = false;
 
   function probeOne(cfg, capMs) {
     return new Promise(function (resolve) {
-      var got = '', done = false, rec;
+      var got = '', done = false, f = null;
       function finish(err) {
         if (done) return;
         done = true;
-        try { rec.onresult = null; rec.onerror = null; rec.onend = null; } catch (e) {}
-        try { rec.stop(); } catch (e) {}
-        setTimeout(function () { try { rec.abort(); } catch (e) {} }, 250);
+        try { window.removeEventListener('message', onMsg); } catch (e) {}
+        try { if (f && f.contentWindow && f.contentWindow.__stop) f.contentWindow.__stop(); } catch (e) {}
+        try { if (f && f.parentNode) f.parentNode.removeChild(f); } catch (e) {}
         resolve({ cfg: cfg, text: got, err: err || '' });
       }
-      try { rec = new SR(); } catch (e) { resolve({ cfg: cfg, text: '', err: 'new' }); return; }
-      rec.lang = cfg.lang;
-      rec.continuous = !!cfg.continuous;
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      rec.onresult = function (ev) {
-        var t = '';
-        for (var i = ev.resultIndex; i < ev.results.length; i++) t += ev.results[i][0].transcript + ' ';
-        if (t.trim()) got = (got + ' ' + t).replace(/\s+/g, ' ').trim();
-      };
-      rec.onerror = function (e) { finish((e && e.error) || 'error'); };
-      rec.onend = function () { finish('end'); };
-      try { rec.start(); } catch (e) { resolve({ cfg: cfg, text: '', err: 'start' }); return; }
-      setTimeout(function () { finish('cap'); }, capMs);
+      function onMsg(ev) {
+        var d = ev.data;
+        if (!d || d.__sr !== 1) return;
+        if (d.t === 'result' && d.text) got = String(d.text).trim();
+        else if (d.t === 'done') { if (d.text) got = String(d.text).trim(); finish(got ? '' : 'فاضي'); }
+        else if (d.t === 'error' && d.error !== 'aborted') finish(d.error);
+      }
+      window.addEventListener('message', onMsg);
+      try {
+        f = document.createElement('iframe');
+        f.setAttribute('aria-hidden', 'true');
+        f.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;z-index:-1';
+        document.body.appendChild(f);
+        var doc = f.contentDocument || f.contentWindow.document;
+        doc.open(); doc.write(SR_DOC); doc.close();
+        f.contentWindow.__start(cfg.lang, cfg.cont);
+      } catch (e) { finish('new'); return; }
+      setTimeout(function () { finish(got ? '' : 'cap'); }, capMs);
     });
   }
 
   function runProbe() {
     if (probing) return;
     if (!SR) { diagHint.textContent = 'المتصفح ده مش فيه محرك كلام.'; return; }
-    if (micState === 'denied') { micDenied(); return; }
     probing = true;
-    var lines = ['هيتسأل ٤ مرات ورا بعض — قول «مية وخمسين» في كل مرة:', ''];
+    var lines = ['هيتسأل ' + PROBE.length + ' مرات ورا بعض — قول «مية وخمسين» في كل مرة:', ''];
     diagHint.textContent = 'اختبار المحرك شغال… اتكلم في كل مرة.';
     diagBody.style.display = '';
     diagBody.textContent = lines.join('\n');
@@ -1959,9 +1962,11 @@
   var diagProbeBtn = document.getElementById('diagProbe');
   if (diagProbeBtn) diagProbeBtn.addEventListener('click', runProbe);
 
+  /* «جرّب تاني» = محاولة بإعداد مختلف في كل مرة */
   document.getElementById('diagRetry').addEventListener('click', function () {
     diagSheet.hidden = true;
     if (micState === 'denied') { micState = 'unknown'; save(MIC_KEY, ''); deniedShown = false; }
+    tryIdx = (tryIdx + 1) % V_TRIES.length;
     startVoice();
   });
   document.getElementById('diagType').addEventListener('click', function () {
