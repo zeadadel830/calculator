@@ -142,6 +142,7 @@
     background: rgba(255,255,255,.14); color: #fff; font-family: inherit; font-size: 14px;
   }
   .voicebar .side[hidden] { display: none; }
+  .voicebar .side.ok { color: #32d74b; font-weight: 700; font-size: 16px; }
 
   /* sheets */
   .sheet {
@@ -388,7 +389,8 @@
     </button>
     <button class="side" id="voiceDiagBtn" type="button" hidden>تشخيص</button>
     <button class="side" id="voiceEditBtn" type="button" hidden>تعديل</button>
-    <button class="side" id="voiceCloseBtn" type="button" hidden>✕</button>
+    <button class="side ok" id="voiceOkBtn" type="button" hidden aria-label="تمام">✓</button>
+    <button class="side" id="voiceCloseBtn" type="button" hidden aria-label="غلط — سجّل تاني">✕</button>
   </div>
 </div>
 
@@ -437,7 +439,7 @@
     <label class="btn-primary" id="pickPhoto" for="photoInput">صورة من الموبايل</label>
     <input id="photoInput" class="file-input" type="file" accept="image/*">
     <div class="hint">الاختيار بيتحفظ ويرجع تاني كل مرة</div>
-    <div class="hint build">الإصدار <b id="buildTag">v28</b></div>
+    <div class="hint build">الإصدار <b id="buildTag">v29</b></div>
   </div>
 </div>
 
@@ -944,7 +946,7 @@
 <script>
 (function () {
   'use strict';
-  var BUILD = 'v28';
+  var BUILD = 'v29';
   var core = window.CalcCore;
 
   /* ------------------------------------------------------------------ state */
@@ -1213,6 +1215,8 @@
   var voiceIcon = document.getElementById('voiceIcon');
   var voiceEditBtn = document.getElementById('voiceEditBtn');
   var voiceCloseBtn = document.getElementById('voiceCloseBtn');
+  var voiceOkBtn = document.getElementById('voiceOkBtn');
+  var lastApplied = null;   // آخر نتيجة صوت اتعملت: عشان ✕ يلغيها
   var voiceDiagBtn = document.getElementById('voiceDiagBtn');
   var voiceMain = document.getElementById('voiceMain');
 
@@ -1308,6 +1312,8 @@
       voiceEditBtn.textContent = canEdit ? 'تعديل' : 'اكتب';
     }
     voiceCloseBtn.hidden = (state === 'idle');
+    // ✓ بس لما يكون فيه نتيجة اتعملت فعلًا على الشاشة
+    if (voiceOkBtn) voiceOkBtn.hidden = !(state === 'heard');
     if (voiceDiagBtn) voiceDiagBtn.hidden = !(state === 'error' && !!diagKind);
     if (diagKind) voiceBar.dataset.diag = diagKind; else delete voiceBar.dataset.diag;
   }
@@ -1472,7 +1478,7 @@
       audio: false, speech: false, final: '', interim: '', live: '', error: '',
       done: false, silent: false, t0: nowMs(),
       res: { first: 0, interim: 0, final: 0 },
-      prev: { expr: expr, justEvaluated: justEvaluated, lastValue: lastValue }
+      prev: { expr: expr, justEvaluated: justEvaluated, lastValue: lastValue, lastShown: lastShown }
     };
     session = s;
     sessionCount++;
@@ -1833,6 +1839,8 @@
     heardText = text;
     var r = computeLive(text);
     if (r.ok) {
+      // بنفتكر اللي كان قبل الصوت والسجل، عشان ✕ يقدر يلغي النتيجة كلها
+      lastApplied = { prev: prev || null, hist: loadHistory() };
       pushUndo(snap());
       expr = r.expression.replace(/\s+/g, '');
       justEvaluated = true;
@@ -1878,13 +1886,47 @@
     closeSheet();
     startVoice();     // مايك التطبيق (محرك سفاري) — لو حب يجرّبه
   });
-  voiceCloseBtn.addEventListener('click', function () {
-    var s = session;
-    session = null;
-    if (s) { s.done = true; clearTimers(s); dropFrame(); }
-    diag('close-tap');
+  /* ✓ = تمام: نعتمد اللي اتسمع زي ما هو ونقفل الشريط (الحسبة تفضل على الشاشة) */
+  if (voiceOkBtn) voiceOkBtn.addEventListener('click', function () {
+    diag('ok-tap');
     heardText = '';
     lastLine = '';
+    idleBar();
+  });
+  /* ✕ = غلط: نلغي النتيجة (نرجّع الشاشة والسجل زي ما كانوا) ونفتح تسجيل جديد على طول.
+     ده الاستثناء الوحيد لقاعدة «مفيش تسجيل من غير دوسة» — الدوسة على ✕ هي اللي بتبدأ. */
+  voiceCloseBtn.addEventListener('click', function () {
+    var s = session;
+    var st = voiceBar.dataset.state;
+    diag('close-tap', st);
+    if (s) {
+      // لسه بيسمع: نلغي الجلسة وبس، مفيش تسجيل جديد
+      session = null;
+      s.done = true; s.userStop = true; clearTimers(s); dropFrame();
+      heardText = '';
+      lastLine = '';
+      idleBar();
+      return;
+    }
+    if (st === 'heard' && lastApplied) {
+      var p = lastApplied.prev;
+      if (p) {
+        expr = p.expr;
+        justEvaluated = p.justEvaluated;
+        lastValue = p.lastValue;
+        if (typeof p.lastShown !== 'undefined') lastShown = p.lastShown;
+      } else {
+        expr = ''; justEvaluated = false; lastValue = null;
+      }
+      if (lastApplied.hist) { saveHistory(lastApplied.hist); renderRecent(); }
+      render();
+      lastApplied = null;
+    }
+    closeSheet();
+    diagSheet.hidden = true;
+    heardText = '';
+    lastLine = '';
+    if (st === 'heard' || st === 'error') { startVoice(); return; }   // سجّل تاني على طول
     idleBar();
   });
   if (voiceDiagBtn) voiceDiagBtn.addEventListener('click', function () {
